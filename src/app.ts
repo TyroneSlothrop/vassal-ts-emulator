@@ -904,7 +904,12 @@ class App {
 
   /** Run a command, then resolve any delete/clone/place/report it requested. */
   private runCommand(piece: GamePiece, cmd: KeyCommand): void {
-    cmd.perform();
+    // Java KeyCommand.actionPerformed fires the command's keystroke at the
+    // whole piece (outer.keyEvent), so every trait bound to that stroke acts —
+    // e.g. a macro menu row whose real work lives in an unnamed
+    // DynamicProperty command sharing the NamedKeyStroke. Menu-only commands
+    // (no keystroke) just perform their own action.
+    piece.performCommand(cmd);
     this.flushPieceEffects(piece);
     if (piece.pendingDelete) {
       piece.pendingDelete = false;

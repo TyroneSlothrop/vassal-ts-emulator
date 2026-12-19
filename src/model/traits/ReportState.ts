@@ -1,5 +1,5 @@
 import { SequenceDecoder } from "../../vmod/sequence";
-import { substituteProperties } from "../../vmod/expression";
+import { evaluateFormattedText } from "../../vmod/expression";
 import type { GamePiece, KeyCommand, Trait } from "../piece";
 import { decodeKeyList } from "./TriggerAction";
 
@@ -61,7 +61,9 @@ export class ReportState implements Trait {
   }
 
   private report(piece: GamePiece, format: string): boolean {
-    const text = substituteProperties(format, (name) => {
+    // Java ReportState evaluates the format as a full FormattedString
+    // ({…} BeanShell or $prop$ substitution), not $-refs alone.
+    const text = evaluateFormattedText(format, (name) => {
       // ReportState-specific variables map to the piece's current name; the
       // app substitutes $location$ when it flushes pendingReports.
       if (name === "newPieceName" || name === "oldPieceName" || name === "pieceName") return piece.name();

@@ -1,7 +1,8 @@
 import { strokesEqual, type KeyStroke } from "./keystroke";
 import type { SlotCategory } from "../vmod/buildfile";
-import { substituteProperties } from "../vmod/expression";
+import { evaluateFormattedText } from "../vmod/expression";
 import { getGlobalProperty } from "./globals";
+import { Embellishment } from "./traits/Embellishment";
 
 /**
  * A piece spawn requested by a PlaceMarker/Replace/PlaceDM trait. `spec` is
@@ -15,6 +16,19 @@ export interface PendingPlacement {
   dy: number;
   /** True when this placement replaces the requesting piece (Replace trait). */
   replaceSelf: boolean;
+}
+
+/**
+ * Labeler text styling (Java Labeler font fields + colours). `fontStyle` is
+ * the AWT bitmask: 1 = bold, 2 = italic (as serialized by `myGetType`).
+ */
+export interface LabelStyle {
+  fontFamily: string;
+  fontSize: number;
+  fontStyle: number;
+  textBg?: string;
+  textFg?: string;
+  rotateDegrees?: number;
 }
 
 /**
@@ -191,9 +205,15 @@ export class GamePiece {
     // then layer on top). `traits` is stored outer→inner, so iterate reversed:
     // the innermost layer (typically the model base disc) ends up at the bottom,
     // with the body, weapons and effect overlays stacked above it.
+    // Evaluate followProperty on Embellishment traits before rendering layers,
+    // so the correct level is active based on piece properties (e.g. SoldierStatusID).
     const out: LayerImage[] = [];
     for (let i = this.traits.length - 1; i >= 0; i--) {
       const t = this.traits[i];
+      if (t instanceof Embellishment && t.followProperty && t.propertyName.length > 0) {
+        const lookup = (key: string): string | null => this.getProperty(key);
+        t.evaluateLevel(lookup);
+      }
       if (t.layerImages) out.push(...t.layerImages());
     }
     return out;
@@ -208,10 +228,17 @@ export class GamePiece {
     return out;
   }
 
-  /** Label text is a FormattedString: $property$ refs resolve on the piece. */
+  /**
+   * Label text is a FormattedString (Java): a `{…}`-wrapped string is a
+   * BeanShell expression evaluated against the piece's properties; otherwise
+   * `$property$` refs resolve on the piece, unknown refs stay verbatim.
+   * Evaluation failure falls back to the raw text.
+   */
   private substitute(text: string): string {
-    if (!text.includes("$")) return text;
-    return substituteProperties(text, (key) => this.getProperty(key));
+    if (!text.includes("$") && !(text.trim().startsWith("{") && text.trim().endsWith("}"))) {
+      return text;
+    }
+    return evaluateFormattedText(text, (key) => this.getProperty(key));
   }
 
   /** Per-label view: raw HTML when Swing-HTML, plus the plain-text fallback. */
@@ -270,6 +297,17 @@ export class GamePiece {
     } finally {
       this.dispatchDepth--;
     }
+  }
+
+  /**
+   * Java KeyCommand.actionPerformed: invoking a menu entry sends its keystroke
+   * to the whole piece (`outer.keyEvent`), so every trait bound to that stroke
+   * reacts. A command without a keystroke performs its own action. This is
+   * what makes macro menu rows work when the real work lives in an unnamed
+   * DynamicProperty command sharing the NamedKeyStroke.
+   */
+  performCommand(cmd: KeyCommand): boolean {
+    return cmd.stroke ? this.dispatch(cmd.stroke) : cmd.perform();
   }
 
   keyCommands(): KeyCommand[] {
