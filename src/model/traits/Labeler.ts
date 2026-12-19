@@ -1,6 +1,7 @@
 import { SequenceDecoder } from "../../vmod/sequence";
-import type { GamePiece, KeyCommand, LabelPlacement, Trait } from "../piece";
+import type { GamePiece, KeyCommand, LabelPlacement, LabelStyle, Trait } from "../piece";
 import { parseKeyStroke, type KeyStroke } from "../keystroke";
+import { parseVassalColor } from "../color";
 
 /** Block-level tags become line breaks, other tags drop, entities decode. */
 export function htmlLabelToText(html: string): string {
@@ -32,14 +33,23 @@ export class Labeler implements Trait {
   private label = "";
   private placement: LabelPlacement | null = null;
   private propertyName = "TextLabel";
+  // Java Labeler styling fields (myGetType order: fontSize, textBg, textFg).
+  private fontSize = 10;
+  /** textBg: null = no background (Java nextColor(null) — transparent). */
+  private textBg: string | null = null;
+  /** textFg: Java default Color.black. */
+  private textFg = "#000000";
+  private fontFamily = "Dialog";
+  private fontStyle = 0; // java.awt.Font.PLAIN
+  private rotateDegrees = 0;
 
   constructor(type: string) {
     const st = new SequenceDecoder(type.substring(this.id.length), ";");
     this.key = parseKeyStroke(st.nextTokenOr("")); // labelKey
     this.menuCommand = st.nextTokenOr("Change Label");
-    st.nextInt(10); // fontSize
-    st.nextTokenOr(""); // textBg
-    st.nextTokenOr(""); // textFg
+    this.fontSize = st.nextInt(10);
+    this.textBg = parseVassalColor(st.nextTokenOr(""));
+    this.textFg = parseVassalColor(st.nextTokenOr("")) ?? "#000000";
     // Anchor fields (Java Labeler.getLabelPosition); defaults mirror Java.
     this.placement = {
       vPos: st.nextTokenOr("t"),
@@ -50,14 +60,25 @@ export class Labeler implements Trait {
       hJust: st.nextTokenOr("c"),
     };
     st.nextTokenOr(""); // nameFormat
-    st.nextTokenOr(""); // fontFamily
-    st.nextInt(0); // fontStyle
-    st.nextInt(0); // rotateDegrees
+    this.fontFamily = st.nextTokenOr("Dialog");
+    this.fontStyle = st.nextInt(0);
+    this.rotateDegrees = st.nextInt(0);
     this.propertyName = st.nextTokenOr("TextLabel");
   }
 
   labelPlacement(): LabelPlacement | null {
     return this.placement;
+  }
+
+  labelStyle(): LabelStyle {
+    return {
+      fontFamily: this.fontFamily,
+      fontSize: this.fontSize,
+      fontStyle: this.fontStyle,
+      textBg: this.textBg ?? undefined,
+      textFg: this.textFg,
+      rotateDegrees: this.rotateDegrees,
+    };
   }
 
   setState(s: string): void {

@@ -115,6 +115,8 @@ export interface Trait {
   htmlLabel?(): string | null;
   /** Labeler: where the label anchors relative to the piece. */
   labelPlacement?(): LabelPlacement | null;
+  /** Labeler: font/colour styling (Java Labeler textFg/textBg/font fields). */
+  labelStyle?(): LabelStyle | null;
   /** Immobilized: piece ignores the map grid when moved ('g' option). */
   ignoresGrid?(): boolean;
   /** Immobilized(neverMove): trait pins the piece in place. */
@@ -242,8 +244,8 @@ export class GamePiece {
   }
 
   /** Per-label view: raw HTML when Swing-HTML, plus the plain-text fallback. */
-  labelViews(): Array<{ html: string | null; text: string | null; placement: LabelPlacement | null }> {
-    const out: Array<{ html: string | null; text: string | null; placement: LabelPlacement | null }> = [];
+  labelViews(): Array<{ html: string | null; text: string | null; placement: LabelPlacement | null; style: LabelStyle | null }> {
+    const out: Array<{ html: string | null; text: string | null; placement: LabelPlacement | null; style: LabelStyle | null }> = [];
     for (const t of this.traits) {
       if (!t.labelText && !t.htmlLabel) continue;
       const html = t.htmlLabel?.();
@@ -253,6 +255,7 @@ export class GamePiece {
           html: html ? this.substitute(html) : null,
           text: text ? this.substitute(text) : null,
           placement: t.labelPlacement?.() ?? null,
+          style: t.labelStyle?.() ?? null,
         });
       }
     }
