@@ -29,6 +29,7 @@ import { TurnTrackerView } from "./ui/TurnTrackerView";
 import { emptyNotes, flattenNotes, notesSummary, type NotesState, type SecretNote } from "./vmod/notes";
 import { decodeTurnCommand, encodeTurnCommand, formatTurn, initialTurnState, nextTurn, prevTurn, turnLevelValues, TURN_PREFIX, type TurnState } from "./vmod/turn";
 import type { ToolbarItemDef, TurnTrackerDef } from "./vmod/toolbar-defs";
+import { setPieceChangedHandler } from "./model/events";
 import { installKeymap } from "./input/keymap";
 import type { GamePiece, KeyCommand } from "./model/piece";
 
@@ -373,6 +374,15 @@ class App {
       onMoved: (p, from, to) => this.chatter.add(`${p.name()} moves ${from} -> ${to} *`),
     });
     this.map.setPieceScale(this.pieceScale);
+    // Trait edits committed asynchronously (PropertySheet dialog keystrokes)
+    // must repaint the board immediately — without this hook the piece only
+    // refreshed on the next pointer interaction (Java commits per keystroke
+    // for PropertySheet's COMMIT_IMMEDIATELY modules).
+    setPieceChangedHandler((p) => {
+      this.map?.requestDraw();
+      if (this.map?.getSelected() === p) this.refreshSelectionToolbar();
+      this.overview?.refresh();
+    });
     this.toolbar.setScenarios(this.scenarioSetups());
     this.switchMap(this.currentMap);
 
