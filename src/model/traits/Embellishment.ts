@@ -198,7 +198,9 @@ export class Embellishment implements Trait {
     const out: KeyCommand[] = [];
     // Menu names are the module's own, verbatim — Java only lists commands
     // with non-empty text; empty-named ones stay keyboard-only here.
-    if (this.activateKey || this.activateCommand) {
+    // Embellishment.myGetKeyCommands: an alwaysActive layer never offers
+    // Activate (it is permanently shown; activation is meaningless).
+    if (!this.alwaysActive && (this.activateKey || this.activateCommand)) {
       out.push({
         name: this.activateCommand,
         stroke: this.activateKey,

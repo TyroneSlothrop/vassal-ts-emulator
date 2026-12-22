@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Embellishment } from "../src/model/traits/Embellishment";
+import { GamePiece } from "../src/model/piece";
+import { BasicPiece } from "../src/model/traits/BasicPiece";
 
 /**
  * Embellishment followProperty (Java Embellishment.checkPropertyLevel):
@@ -40,6 +42,21 @@ describe("Embellishment followProperty", () => {
     // Status 2 activates level 1 (the overlay image).
     layer.evaluateLevel(lookupFrom({ StatusID: "2" }));
     expect(layer.layerImages().map((l) => l.name)).toEqual(["mark.png"]);
+  });
+
+  it("ignores Activate when alwaysActive is set (Java myGetKeyCommands guard)", () => {
+    // Same stock encoding, only the alwaysActive flag (after version) differs.
+    const type = (alwaysActive: boolean) =>
+      `emb2;Activate;128;A;;128;;;128;;;;1;false;0;0;t1.png;+one;true;L;;;false;;1;1;${alwaysActive};;;;;1.0`;
+    const commands = (alwaysActive: boolean) => {
+      const layer = new Embellishment(type(alwaysActive));
+      layer.setState("1");
+      return new GamePiece([layer, new BasicPiece("piece;K;D;;Squad")])
+        .keyCommands()
+        .filter((c) => c.name === "Activate");
+    };
+    expect(commands(true)).toEqual([]);
+    expect(commands(false)).toHaveLength(1);
   });
 
   it("falls back to firstLevelValue when the property is missing", () => {
