@@ -15,6 +15,8 @@ export interface RenderOptions {
   oy?: number;
   /** Called when an async label/image finishes and a repaint is needed. */
   redraw?: () => void;
+  /** Java Deck.draw forces obs;="nobody" for face-down top cards. */
+  maskOverride?: string | null;
 }
 
 /**
@@ -30,10 +32,31 @@ export function drawPiece(ctx: CanvasRenderingContext2D, piece: GamePiece, image
   const baseName = piece.baseImageName();
   const base = images.get(baseName);
   const layers = piece.activeLayers();
+  const mask = piece.maskedView(opts.maskOverride);
   ctx.save();
   ctx.translate(piece.x + (opts.ox ?? 0), piece.y + (opts.oy ?? 0));
   const deg = piece.rotationDegrees();
   if (deg) ctx.rotate((-deg * Math.PI) / 180);
+
+  /** Draw a centered image at intrinsic size × scale. */
+  const paintImage = (imageName: string, scale: number, alpha = 1): boolean => {
+    const img = images.get(imageName);
+    if (!img || !img.loaded) return false;
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(img.img, (-img.width * scale) / 2, (-img.height * scale) / 2, img.width * scale, img.height * scale);
+    ctx.globalAlpha = 1;
+    return true;
+  };
+
+  // Obscurable obscured-to-me / plain mask view replaces the counter entirely.
+  if (mask && !mask.overlay) {
+    if (!paintImage(mask.image, pieceScale)) {
+      ctx.fillStyle = "rgba(120,140,160,0.6)";
+      ctx.fillRect(-20, -20, 40, 40);
+    }
+    ctx.restore();
+    return;
+  }
 
   if (base && base.loaded) {
     const w = base.width * pieceScale;
@@ -61,6 +84,9 @@ export function drawPiece(ctx: CanvasRenderingContext2D, piece: GamePiece, image
       ctx.drawImage(mi.img, mark.xOff * pieceScale, mark.yOff * pieceScale, mi.width * pieceScale, mi.height * pieceScale);
     }
   }
+
+  // Obscurable displayStyle G: image drawn over the inner counter while masked.
+  if (mask && mask.overlay) paintImage(mask.image, pieceScale);
 
   ctx.restore();
 

@@ -4,6 +4,13 @@ import { evaluateFormattedText } from "../vmod/expression";
 import { getGlobalProperty } from "./globals";
 import { Embellishment } from "./traits/Embellishment";
 
+/** A piece requested by ReturnToDeck (`return;`) to move back into a deck. */
+export interface PendingReturn {
+  deckSelect: boolean;
+  deckName: string;
+  prompt: string;
+}
+
 /**
  * A piece spawn requested by a PlaceMarker/Replace/PlaceDM trait. `spec` is
  * either an inline AddPiece definition (`+/id/type/state`) or a component path
@@ -45,6 +52,13 @@ export interface LabelPlacement {
   hOff: number;
   vJust: string;
   hJust: string;
+}
+
+/** What a Mask/Obscurable trait draws instead of the normal base counter. */
+export interface MaskedView {
+  image: string;
+  /** true: draw inner counter first, then image on top; false: hide inner counter. */
+  overlay: boolean;
 }
 
 /** A menu/keyboard action contributed by a trait. */
@@ -117,6 +131,15 @@ export interface Trait {
   labelText?(): string | null;
   /** Labeler: raw markup when the label is Swing-HTML. */
   htmlLabel?(): string | null;
+  /**
+   * Mask/Obscurable drawing override. Java Obscurable.draw intercepts the
+   * inner draw: `only` paints just this image (obscured to me / deck face
+   * down), `overlay` paints the inner counter then this image on top
+   * (display style image, used while masked).
+   */
+  maskedView?(piece: GamePiece, forceObscuredBy?: string | null): MaskedView | null;
+  /** Java Obscurable setProperty("ObscuredToOthers"/"obs;"). */
+  setObscuredToOthers?(piece: GamePiece, hidden: boolean): void;
   /** Labeler: where the label anchors relative to the piece. */
   labelPlacement?(): LabelPlacement | null;
   /** Labeler: font/colour styling (Java Labeler textFg/textBg/font fields). */
@@ -162,6 +185,8 @@ export class GamePiece {
   pendingPlacements: PendingPlacement[] = [];
   /** Final chatter lines (already formatted, including Java's "* " prefix). */
   pendingReports: string[] = [];
+  /** ReturnToDeck request consumed by the app after the command runs. */
+  pendingReturn: PendingReturn | null = null;
   private dispatchDepth = 0;
   private deferredStack: Array<Array<() => boolean>> = [];
   /** Snapshot captured before a top-level KeyCommand dispatch (Properties.SNAPSHOT). */
@@ -211,6 +236,20 @@ export class GamePiece {
       }
     }
     return seen ? result : this.name();
+  }
+
+  /** Outermost Mask/Obscurable view intercept (Java Decorator.draw chain). */
+  maskedView(forceObscuredBy?: string | null): MaskedView | null {
+    for (const t of this.traits) {
+      const v = t.maskedView?.(this, forceObscuredBy);
+      if (v) return v;
+    }
+    return null;
+  }
+
+  /** Java Mask trait's ObscuredToOthers property (used by Deck draw / ReturnToDeck). */
+  setObscuredToOthers(hidden: boolean): void {
+    for (const t of this.traits) t.setObscuredToOthers?.(this, hidden);
   }
 
   baseImageName(): string | null {

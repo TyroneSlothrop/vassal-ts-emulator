@@ -35,6 +35,8 @@ export interface MapCallbacks {
   onViewChanged?: () => void;
   /** A drag ended with the piece in a new grid location (hex move report). */
   onMoved?: (piece: GamePiece, from: string | null, to: string | null) => void;
+  /** A pointer drag ended (used to merge pieces dropped on a Deck footprint). */
+  onDragEnd?: (pieces: GamePiece[]) => void;
 }
 
 /** A DrawPile rendered on the map: a pile of pieces players draw from. */
@@ -50,8 +52,10 @@ export interface DeckView {
   /** CSS color for the pile back/outline, or null for the default. */
   color: string | null;
   faceDown: boolean;
-  /** Composed top piece for face-up piles (null when face down/empty). */
+  /** Composed top piece for the pile (face-down piles render its Mask back). */
   topPiece: GamePiece | null;
+  /** Java Deck.isDrawOutline(): outline the pile footprint when empty. */
+  drawOutline?: boolean;
 }
 
 /** Dot colors for pieces in the overview when too small to draw as sprites. */
@@ -76,6 +80,7 @@ export class MapWindow {
   private gridPath: Path2D | null = null;
   private gridPathKey: string | null = null;
   private boardDefs = new Map<string, BoardDef>();
+  private mapBackground = "#2b2f36";
   private pieces: GamePiece[] = [];
   private decks: DeckView[] = [];
   private layerOrder: string[] = [];
@@ -240,12 +245,17 @@ export class MapWindow {
   }
 
   /** Topmost deck whose footprint contains the world point, if any. */
-  private deckAt(x: number, y: number): DeckView | null {
+  deckAtWorld(x: number, y: number): DeckView | null {
     for (let i = this.decks.length - 1; i >= 0; i--) {
       const d = this.decks[i];
       if (Math.abs(x - d.x) <= d.w / 2 && Math.abs(y - d.y) <= d.h / 2) return d;
     }
     return null;
+  }
+
+  /** Topmost deck whose footprint contains the world point, if any. */
+  private deckAt(x: number, y: number): DeckView | null {
+    return this.deckAtWorld(x, y);
   }
 
   /** Toggle the range/LOS measuring tool. Clears any existing thread when off. */
@@ -294,6 +304,12 @@ export class MapWindow {
     const s = this.snapThreadPoint(start.x, start.y, true);
     const e = this.snapThreadPoint(end.x, end.y, false);
     this.measure = { sx: s.x, sy: s.y, ex: e.x, ey: e.y };
+    this.requestDraw();
+  }
+
+  /** Java Map.backgroundcolor behind the board (null = dark page default). */
+  setBackgroundColor(color: string | null): void {
+    this.mapBackground = color ?? "#2b2f36";
     this.requestDraw();
   }
 
@@ -566,7 +582,7 @@ export class MapWindow {
     const ctx = this.ctx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    ctx.fillStyle = "#2b2f36";
+    ctx.fillStyle = this.mapBackground;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
     ctx.setTransform(this.cam.scale * dpr, 0, 0, this.cam.scale * dpr, this.cam.tx * dpr, this.cam.ty * dpr);
@@ -626,40 +642,43 @@ export class MapWindow {
     ctx.restore();
   }
 
-  /** Deck piles: face-up top piece or a colored back, plus a count badge. */
+  /** DrawPile/Deck: top card (masked to its back when face down) + count badge. */
   private drawDecks(ctx: CanvasRenderingContext2D): void {
     for (const d of this.decks) {
       const left = d.x - d.w / 2;
       const top = d.y - d.h / 2;
       ctx.save();
       if (d.count === 0) {
-        // Empty pile: dashed outline so players still see the slot.
-        ctx.strokeStyle = d.color ?? "rgba(255,255,255,0.35)";
-        ctx.setLineDash([4, 3]);
-        ctx.lineWidth = 1;
-        ctx.strokeRect(left, top, d.w, d.h);
-      } else if (d.topPiece && !d.faceDown) {
+        // Empty pile: Java Deck.drawOutline outline (hidden when draw="false").
+        if (d.drawOutline !== false) {
+          ctx.strokeStyle = d.color ?? "rgba(255,255,255,0.35)";
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 1;
+          ctx.strokeRect(left, top, d.w, d.h);
+        }
+      } else if (d.topPiece) {
         d.topPiece.x = d.x;
         d.topPiece.y = d.y;
-        drawPiece(ctx, d.topPiece, this.images, { pieceScale: this.pieceScale });
-      } else {
-        // Face-down (or art still loading): a stacked colored back.
-        const back = d.color ?? "rgb(58,74,95)";
-        const depth = Math.min(3, d.count) - 1;
-        for (let i = depth; i >= 0; i--) {
-          ctx.fillStyle = i === 0 ? back : "rgba(0,0,0,0.35)";
-          ctx.strokeStyle = "rgba(255,255,255,0.4)";
-          ctx.lineWidth = 1;
-          ctx.fillRect(left + i * 2, top + i * 2, d.w, d.h);
-          if (i === 0) ctx.strokeRect(left, top, d.w, d.h);
+        if (d.faceDown) {
+          // Java Deck.draw masks the top card to nobody while face down, so
+          // its Obscurable back image is what the pile shows.
+          const depth = Math.min(3, d.count);
+          for (let i = depth - 1; i >= 0; i--) {
+            drawPiece(ctx, d.topPiece, this.images, {
+              pieceScale: this.pieceScale,
+              ox: i * 2,
+              oy: -i * 2,
+              maskOverride: "nobody",
+            });
+          }
+        } else {
+          drawPiece(ctx, d.topPiece, this.images, { pieceScale: this.pieceScale });
         }
-        ctx.fillStyle = "rgba(0,0,0,0.55)";
-        ctx.fillRect(left, top + d.h * 0.36, d.w, d.h * 0.28);
-        ctx.fillStyle = "#fff";
-        ctx.font = `${Math.max(9, d.h * 0.16)}px system-ui, sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(fitText(ctx, d.name, d.w - 6), d.x, d.y);
+      } else {
+        // Art still loading / malformed slot: fallback colored back.
+        const back = d.color ?? "rgb(58,74,95)";
+        ctx.fillStyle = back;
+        ctx.fillRect(left, top, d.w, d.h);
       }
       if (d.count > 0) {
         // Count badge, bottom-right of the pile.
@@ -1208,6 +1227,7 @@ export class MapWindow {
       }
       this.dragStartLocs.clear();
       this.dragMoved = false;
+      this.cb.onDragEnd?.([...this.dragPieces]);
       this.cb.onChange();
     }
     if (this.mode === "marquee" && this.marquee) this.finishMarquee(e);
@@ -1405,12 +1425,6 @@ function classifyPiece(piece: GamePiece): SlotCategory {
   return "models";
 }
 
-function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
-  if (ctx.measureText(text).width <= maxWidth) return text;
-  let t = text;
-  while (t.length > 1 && ctx.measureText(t + "…").width > maxWidth) t = t.slice(0, -1);
-  return t + "…";
-}
 
 function canvasPixelRatio(): number {
   return Math.min(window.devicePixelRatio || 1, 2);

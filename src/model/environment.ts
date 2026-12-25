@@ -16,6 +16,8 @@ export interface PieceEnvironment {
   changeFormat(piece: GamePiece, noSuppress: boolean): string;
   /** Map.isChangeReportingEnabled() — changed by Global Key Commands (suppress reports). */
   changeReportingEnabled(): boolean;
+  /** Player id used by Mask (PieceAccess PlayerAccess); local hotseat fallback. */
+  currentPlayerId?(): string;
 }
 
 const fallback: PieceEnvironment = {
@@ -24,6 +26,7 @@ const fallback: PieceEnvironment = {
   locationName: () => null,
   changeFormat: () => "$message$",
   changeReportingEnabled: () => true,
+  currentPlayerId: () => "local",
 };
 
 let current: PieceEnvironment = fallback;

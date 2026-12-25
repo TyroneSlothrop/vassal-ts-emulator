@@ -17,6 +17,8 @@ import { PlaceMarker, PlaceDM, Replace } from "../model/traits/PlaceMarker";
 import { ReportState } from "../model/traits/ReportState";
 import { Translate } from "../model/traits/Translate";
 import { PropertySheet } from "../model/traits/PropertySheet";
+import { Obscurable } from "../model/traits/Obscurable";
+import { ReturnToDeck } from "../model/traits/ReturnToDeck";
 import { Concealable, Concealment } from "../model/traits/custom/Concealable";
 import { TextInfo } from "../model/traits/custom/TextInfo";
 import { MovedMarker } from "../model/traits/custom/MovedMarker";
@@ -58,6 +60,8 @@ const REGISTRY: Record<string, TraitFactory> = {
   "report;": (t) => new ReportState(t),
   "translate;": (t) => new Translate(t),
   "propertysheet;": (t) => new PropertySheet(t),
+  "obs;": (t) => new Obscurable(t),
+  "return;": (t) => new ReturnToDeck(t),
   // custom traits from module Java classes ($VASL_SRC/counters)
   "conceal;": (t) => new Concealable(t),
   "concealment;": (t) => new Concealment(t),

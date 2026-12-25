@@ -116,6 +116,10 @@ export interface MapDef {
   zoomer?: ZoomerDef;
   /** Map-level GlobalMap (overview) definition, if declared. */
   globalMap?: GlobalMapDef;
+  /** Map window background (Java Map.backgroundcolor), CSS color. */
+  backgroundColor?: string;
+  /** BoardPicker saved setup board name (``<setup>`` first layout entry). */
+  defaultBoard?: string;
   /** Auto-report formats (Java Map attributes; absent = Java default). */
   createFormat?: string;
   moveWithinFormat?: string;
@@ -134,16 +138,35 @@ export interface DrawPileDef {
   y: number;
   width: number;
   height: number;
+  /** Draw new cards face up (Java drawFaceUp); otherwise the deck's faceDown mask applies. */
   drawFaceUp: boolean;
-  /** "Always" / "Never" / "Use Menu" — whether contents sit face down. */
+  /** "Always" / "Never" / "Via right-click Menu" / "MenuDefaultUp" — deck face-down state. */
   faceDown: string;
-  /** "Always" (default) / "Never" / "Use Menu" — shuffle at game start. */
+  /** "Always" (random remaining draw) / "Never" / "Via right-click Menu" (top + Shuffle menu). */
   shuffle: string;
   shuffleCommand: string;
   /** Pile outline color as "r,g,b", or null. */
   color: string | null;
   /** Board this pile belongs to; shown only while that board is in play. */
   owningBoard: string | null;
+  /** Java DrawPile/Deck attributes used by context menus. */
+  drawOutline?: boolean;
+  allowMultiple?: boolean;
+  allowSelect?: boolean;
+  drawMultipleMessage?: string;
+  drawSpecificMessage?: string;
+  faceUpMessage?: string;
+  faceDownMessage?: string;
+  selectDisplayProperty?: string;
+  selectSortProperty?: string;
+  maxStack?: number;
+  reversible?: boolean;
+  reverseCommand?: string;
+  /** Deck-level send-to-deck (discard pile Return to Deck / reshuffle). */
+  reshufflable?: boolean;
+  reshuffleCommand?: string;
+  reshuffleTarget?: string;
+  reshuffleMessage?: string;
   slots: PieceSlotDef[];
 }
 
@@ -845,6 +868,8 @@ function parseMap(mapEl: Element): MapDef {
   return {
     name: mapEl.getAttribute("mapName") ?? mapEl.getAttribute("buttonName") ?? "Map",
     buttonName: mapEl.getAttribute("buttonName") ?? mapEl.getAttribute("mapName") ?? "Map",
+    ...(cssColor(mapEl.getAttribute("backgroundcolor")) ? { backgroundColor: cssColor(mapEl.getAttribute("backgroundcolor"))! } : {}),
+    ...(parseDefaultBoard(mapEl) ? { defaultBoard: parseDefaultBoard(mapEl)! } : {}),
     boards,
     drawPiles: parseDrawPiles(mapEl),
     setupStacks: parseSetupStacks(mapEl),
@@ -873,6 +898,19 @@ function parseMap(mapEl: Element): MapDef {
 const MAP_TAGS = new Set<string>([T.map, T.privateMap, T.playerHand]);
 function mapElements(scope: Document | Element): Element[] {
   return Array.from(scope.getElementsByTagName("*")).filter((el) => MAP_TAGS.has(el.tagName));
+}
+
+/** BoardPicker saved layout: first tab-delimited board name after the picker label. */
+function parseDefaultBoard(mapEl: Element): string | null {
+  const picker = mapEl.getElementsByTagName(T.boardPicker)[0];
+  if (!picker) return null;
+  const setup = Array.from(picker.children).find((c) => c.tagName === "setup" || c.tagName.endsWith(".setup"));
+  const raw = setup?.textContent?.trim();
+  if (!raw) return null;
+  const firstLine = raw.split(/\r?\n/)[0] ?? "";
+  const parts = firstLine.split("\t");
+  const name = (parts.length > 1 ? parts[1] : parts[0] ?? "").trim();
+  return name || null;
 }
 
 function parseBoard(el: Element): BoardDef {
@@ -965,6 +1003,22 @@ function parseDrawPiles(mapEl: Element): DrawPileDef[] {
     shuffleCommand: el.getAttribute("shuffleCommand") ?? "",
     color: el.getAttribute("color"),
     owningBoard: el.getAttribute("owningBoard"),
+    ...(el.hasAttribute("draw") ? { drawOutline: el.getAttribute("draw") === "true" } : {}),
+    allowMultiple: el.getAttribute("allowMultiple") === "true",
+    allowSelect: el.getAttribute("allowSelect") === "true",
+    drawMultipleMessage: el.getAttribute("drawMultipleMessage") ?? "Draw multiple cards",
+    drawSpecificMessage: el.getAttribute("drawSpecificMessage") ?? "Draw specific cards",
+    faceUpMessage: el.getAttribute("faceUpMessage") ?? "Face up",
+    faceDownMessage: el.getAttribute("faceDownMessage") ?? "Face down",
+    selectDisplayProperty: el.getAttribute("selectDisplayProperty") ?? "$BasicName$",
+    selectSortProperty: el.getAttribute("selectSortProperty") ?? "",
+    maxStack: parseInt(el.getAttribute("maxStack") ?? "10", 10) || 10,
+    reversible: el.getAttribute("reversible") === "true",
+    reverseCommand: el.getAttribute("reverseCommand") ?? "Reverse",
+    ...(el.hasAttribute("reshufflable") ? { reshufflable: el.getAttribute("reshufflable") === "true" } : {}),
+    reshuffleCommand: el.getAttribute("reshuffleCommand") ?? "",
+    reshuffleTarget: el.getAttribute("reshuffleTarget") ?? "",
+    reshuffleMessage: el.getAttribute("reshuffleMessage") ?? "",
     slots: Array.from(el.children)
       .filter((child) => child.tagName === T.pieceSlot || child.tagName === T.cardSlot)
       .map((child) => parseSlot(child)),

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { DrawPileDef, MapDef } from "../src/vmod/buildfile";
-import { drawFromDeck, instantiateDecks, shuffleDeck } from "../src/model/deck";
+import {
+  addPieceToDeck,
+  drawFromDeck,
+  instantiateDecks,
+  reverseDeck,
+  shuffleDeck,
+  transferDeckContents,
+} from "../src/model/deck";
+import { buildPiece } from "../src/vmod/piece-type";
 
 function pile(over: Partial<DrawPileDef> = {}): DrawPileDef {
   return {
@@ -38,26 +46,67 @@ describe("deck instantiation", () => {
     expect(decks[0].faceDown).toBe(true);
   });
 
-  it('preserves declared order for shuffle="Never" piles', () => {
+  it("preserves declared bottom->top order (Stack.add appends the top at the end)", () => {
     const decks = instantiateDecks(mapWith([pile({ shuffle: "Never", faceDown: "Never" })]));
-    expect(decks[0].remaining.map((s) => s.name)).toEqual(["Chit A", "Chit B", "Chit C"]);
+    expect(decks[0].remaining.map((e) => e.slot?.name)).toEqual(["Chit A", "Chit B", "Chit C"]);
     expect(decks[0].faceDown).toBe(false);
   });
 });
 
-describe("draw / shuffle", () => {
-  it("draws from the top until empty", () => {
+describe("draw / shuffle / return", () => {
+  it("draws top last with shuffle=Never", () => {
     const [deck] = instantiateDecks(mapWith([pile({ shuffle: "Never" })]));
-    expect(drawFromDeck(deck)?.name).toBe("Chit A");
-    expect(drawFromDeck(deck)?.name).toBe("Chit B");
+    expect(drawFromDeck(deck)?.slot?.name).toBe("Chit C");
+    expect(drawFromDeck(deck)?.slot?.name).toBe("Chit B");
     expect(deck.remaining).toHaveLength(1);
-    expect(drawFromDeck(deck)?.name).toBe("Chit C");
+    expect(drawFromDeck(deck)?.slot?.name).toBe("Chit A");
+    expect(drawFromDeck(deck)).toBeNull();
+  });
+
+  it("draws random remaining cards with shuffle=Always without pre-shuffling the stack", () => {
+    const [deck] = instantiateDecks(mapWith([pile({ shuffle: "Always" })]));
+    const before = deck.remaining.map((e) => e.slot?.name);
+    expect(before).toEqual(["Chit A", "Chit B", "Chit C"]);
+    const drawn = [drawFromDeck(deck), drawFromDeck(deck), drawFromDeck(deck)].map((d) => d?.slot?.name);
+    expect(drawn.sort()).toEqual(["Chit A", "Chit B", "Chit C"]);
     expect(drawFromDeck(deck)).toBeNull();
   });
 
   it("shuffle keeps the same contents", () => {
     const [deck] = instantiateDecks(mapWith([pile({ shuffle: "Never" })]));
     shuffleDeck(deck);
-    expect(deck.remaining.map((s) => s.name).sort()).toEqual(["Chit A", "Chit B", "Chit C"]);
+    expect(deck.remaining.map((e) => e.slot?.name).sort()).toEqual(["Chit A", "Chit B", "Chit C"]);
+  });
+
+  it("reverse inverts stack order", () => {
+    const [deck] = instantiateDecks(mapWith([pile({ shuffle: "Never" })]));
+    reverseDeck(deck);
+    expect(deck.remaining.map((e) => e.slot?.name)).toEqual(["Chit C", "Chit B", "Chit A"]);
+  });
+
+  it("returns all discard contents to the target deck preserving live entries", () => {
+    const [discard, main] = instantiateDecks(mapWith([
+      pile({ name: "Discard", shuffle: "Never", faceDown: "Never", slots: [] }),
+      pile({ name: "Main", shuffle: "Never", faceDown: "Always" }),
+    ]));
+    const p1 = buildPiece("+/null/piece;;;a.png;A");
+    const p2 = buildPiece("+/null/piece;;;b.png;B");
+    addPieceToDeck(discard, p1);
+    addPieceToDeck(discard, p2);
+    expect(transferDeckContents(discard, main)).toBe(2);
+    expect(discard.remaining).toHaveLength(0);
+    expect(main.remaining.slice(-2).map((e) => e.piece)).toEqual([p1, p2]);
+  });
+
+  it("ReturnToDeck pushes the live piece on top and drawing yields the same piece", () => {
+    const [deck] = instantiateDecks(mapWith([pile({ shuffle: "Never", faceDown: "Never" })]));
+    const drawn = drawFromDeck(deck);
+    expect(drawn?.piece.name()).toBe("Chit C");
+    const piece = buildPiece("+/null/piece;;;custom.png;Modified");
+    addPieceToDeck(deck, piece);
+    expect(deck.remaining[deck.remaining.length - 1].piece).toBe(piece);
+    const again = drawFromDeck(deck);
+    expect(again?.piece).toBe(piece);
+    expect(again?.slot).toBeNull();
   });
 });
