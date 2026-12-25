@@ -23,6 +23,7 @@ export class PlaceMarker implements Trait {
   protected commandName = "";
   protected key: KeyStroke | null = null;
   protected markerSpec: string | null = null;
+  protected markerText: string | null = null;
   protected xOffset = "0";
   protected yOffset = "0";
 
@@ -33,7 +34,8 @@ export class PlaceMarker implements Trait {
     this.key = parseKeyStroke(st.nextTokenOr(""));
     const spec = st.nextTokenOr("");
     this.markerSpec = spec === "null" || spec === "" ? null : spec;
-    st.nextTokenOr("null"); // markerText (unused: null in practice)
+    const markerText = st.nextTokenOr("null");
+    this.markerText = markerText === "null" || markerText === "" ? null : markerText;
     this.xOffset = st.nextTokenOr("0");
     this.yOffset = st.nextTokenOr("0");
   }
@@ -62,6 +64,7 @@ export class PlaceMarker implements Trait {
       // VASSAL yOffset is "up" positive (PlaceMarker: p.y - yOffset)
       dy: -dy,
       replaceSelf: this.id === "replace;",
+      markerText: this.markerText,
     });
     return true;
   }

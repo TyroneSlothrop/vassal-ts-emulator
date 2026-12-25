@@ -116,6 +116,15 @@ export interface MapDef {
   zoomer?: ZoomerDef;
   /** Map-level GlobalMap (overview) definition, if declared. */
   globalMap?: GlobalMapDef;
+  /** Auto-report formats (Java Map attributes; absent = Java default). */
+  createFormat?: string;
+  moveWithinFormat?: string;
+  moveToFormat?: string;
+  changeFormat?: string;
+  /** Java Map.onlyReportChangedLocation (default false). */
+  onlyReportChangedLocation?: boolean;
+  /** Legacy Map suppressAuto attribute (blanks moveWithinFormat). */
+  suppressAuto?: boolean;
 }
 
 export interface DrawPileDef {
@@ -196,6 +205,8 @@ export interface ModuleModel {
    * reporting `DR`/`dr` rolls by category); enables the chatter's DR/dr row.
    */
   hasDiceBot: boolean;
+  /** GlobalOptions.autoReportEnabled() (autoReport="Always" or prefs). */
+  autoReportEnabled: boolean;
 }
 
 export interface PredefinedSetupDef {
@@ -259,6 +270,7 @@ const T = {
   diceButton: NS + "module.DiceButton",
   predefinedSetup: NS + "module.PredefinedSetup",
   globalProperty: NS + "module.properties.GlobalProperty",
+  globalOptions: NS + "module.GlobalOptions",
   pieceSlot: NS + "widget.PieceSlot",
   cardSlot: NS + "widget.CardSlot",
   losThread: NS + "module.map.LOS_Thread",
@@ -430,7 +442,22 @@ export function parseBuildFile(xml: string): ModuleModel {
     prototypes: parsePrototypes(doc),
     toolbar: parseToolbar(root, maps),
     hasDiceBot: /<[\w$.]*DiceBot[\s/>]/.test(xml),
+    autoReportEnabled: parseAutoReportEnabled(doc),
   };
+}
+
+/**
+ * GlobalOptions.autoReport: "Always" (default) / "Never" / prompt-preference.
+ * The browser has no preference dialog yet; the prompt fallback matches
+ * GlobalOptions.isEnabled, where a missing boolean preference is false.
+ */
+function parseAutoReportEnabled(doc: Document): boolean {
+  const el = doc.getElementsByTagName(T.globalOptions)[0];
+  const raw = el?.getAttribute("autoReport");
+  if (!raw) return true; // GlobalOptions default ALWAYS
+  if (raw === "Always") return true;
+  if (raw === "Never") return false;
+  return false;
 }
 
 /**
@@ -715,6 +742,7 @@ export function boardKey(board: BoardDef): string {
  * prototypes are folded in by the caller. Board/window ids stay separate.
  */
 export function mergeModuleInto(base: ModuleModel, other: ModuleModel): void {
+  base.autoReportEnabled ||= other.autoReportEnabled;
   if (other.palette && base.palette) {
     const group: WidgetNode = {
       name: other.name || "Module",
@@ -812,6 +840,8 @@ function parseMap(mapEl: Element): MapDef {
     edgeHeight = Number.parseInt(h, 10) || 0;
   }
 
+  const attr = (name: string): string | undefined =>
+    mapEl.hasAttribute(name) ? mapEl.getAttribute(name) ?? "" : undefined;
   return {
     name: mapEl.getAttribute("mapName") ?? mapEl.getAttribute("buttonName") ?? "Map",
     buttonName: mapEl.getAttribute("buttonName") ?? mapEl.getAttribute("mapName") ?? "Map",
@@ -824,6 +854,14 @@ function parseMap(mapEl: Element): MapDef {
     edgeHeight,
     ...(losThread ? { losThread } : {}),
     ...(stackMetrics ? { stackMetrics } : {}),
+    ...(attr("createFormat") !== undefined ? { createFormat: attr("createFormat") } : {}),
+    ...(attr("moveWithinFormat") !== undefined ? { moveWithinFormat: attr("moveWithinFormat") } : {}),
+    ...(attr("moveToFormat") !== undefined ? { moveToFormat: attr("moveToFormat") } : {}),
+    ...(attr("changeFormat") !== undefined ? { changeFormat: attr("changeFormat") } : {}),
+    ...(attr("onlyReportChangedLocation") !== undefined
+      ? { onlyReportChangedLocation: attr("onlyReportChangedLocation") === "true" }
+      : {}),
+    ...(attr("suppressAuto") !== undefined ? { suppressAuto: attr("suppressAuto") === "true" } : {}),
   };
 }
 

@@ -16,6 +16,8 @@ export interface PendingPlacement {
   dy: number;
   /** True when this placement replaces the requesting piece (Replace trait). */
   replaceSelf: boolean;
+  /** Optional legacy PlaceMarker markerText echoed to the chatter. */
+  markerText?: string | null;
 }
 
 /**
@@ -102,7 +104,9 @@ export interface Trait {
   getState(): string;
   keyCommands(piece: GamePiece): KeyCommand[];
 
-  getProperty?(key: string): string | null;
+  getProperty?(key: string, piece?: GamePiece): string | null;
+  /** Java GamePiece.getLocalizedName chain contribution (inner = localized inner name). */
+  localizedName?(piece: GamePiece, inner: string): string;
   /** BasicPiece: the base sprite image name. */
   baseImageName?(): string | null;
   /** FreeRotator: current rotation in degrees (clockwise-positive). */
@@ -151,11 +155,17 @@ export class GamePiece {
   /** Set by Delete/Clone traits; the board consumes these after a command. */
   pendingDelete = false;
   pendingClone = false;
+  /** BasicPiece legacy clone/delete keys emit their own clone_report/delete_report lines. */
+  pendingLegacyCloneReport = false;
+  pendingLegacyDeleteReport = false;
   /** Spawns requested by PlaceMarker-family traits; app consumes after a command. */
   pendingPlacements: PendingPlacement[] = [];
-  /** Report lines (already property-substituted except $location$) for the chatter. */
+  /** Final chatter lines (already formatted, including Java's "* " prefix). */
   pendingReports: string[] = [];
   private dispatchDepth = 0;
+  private deferredStack: Array<Array<() => boolean>> = [];
+  /** Snapshot captured before a top-level KeyCommand dispatch (Properties.SNAPSHOT). */
+  private preDispatchSnapshot: { localizedName: string; invisibleToOthers: string | null } | null = null;
   /** Movement trail anchor + status marker for local play. */
   trailStart: { x: number; y: number } | null = null;
   moved = false;
@@ -166,12 +176,13 @@ export class GamePiece {
   getProperty(key: string): string | null {
     for (const t of this.traits) {
       if (t.getProperty) {
-        const v = t.getProperty(key);
+        const v = t.getProperty(key, this);
         if (v != null) return v;
       }
     }
     if (key === "Moved") return this.movedStatus() ? "true" : "false";
     if (key === "BasicName" || key === "PieceName" || key === "pieceName") return this.name();
+    if (key === "LocalizedPieceName" || key === "localizedName") return this.localizedName();
     // Module GlobalProperties resolve after every trait (static values only).
     return getGlobalProperty(key);
   }
@@ -182,6 +193,24 @@ export class GamePiece {
       if (t.baseImageName) return t.getProperty?.("BasicName") ?? "";
     }
     return "";
+  }
+
+  /**
+   * Java GamePiece.getLocalizedName(): walk the decorator chain inner→outer,
+   * letting each trait transform the inner localized name (Labeler nameFormat,
+   * Embellishment level-name prefix/suffix).
+   */
+  localizedName(): string {
+    let result = "";
+    let seen = false;
+    for (let i = this.traits.length - 1; i >= 0; i--) {
+      const t = this.traits[i];
+      if (t.localizedName) {
+        result = t.localizedName(this, result);
+        seen = true;
+      }
+    }
+    return seen ? result : this.name();
   }
 
   baseImageName(): string | null {
@@ -287,19 +316,55 @@ export class GamePiece {
    * stroke performs (Java Decorator.keyEvent semantics — each trait sees the
    * stroke). Used by TriggerAction to fire its action keys. Depth-guarded so
    * mutually-triggering pieces can't loop forever.
+   *
+   * Java KeyCommand.actionPerformed snapshots the piece before the event
+   * (Properties.SNAPSHOT) and ReportState overrides keyEvent to run inner
+   * traits first. We capture the pre-event snapshot here and let ReportState
+   * defer its evaluation until the rest of the chain has run (LIFO = inner
+   * ReportState before outer ReportState, matching nested keyEvent returns).
    */
   dispatch(stroke: KeyStroke | null): boolean {
     if (!stroke || this.dispatchDepth > 10) return false;
+    const topLevel = this.dispatchDepth === 0;
+    const previousSnapshot = this.preDispatchSnapshot;
+    if (topLevel) {
+      this.preDispatchSnapshot = {
+        localizedName: this.localizedName(),
+        invisibleToOthers: this.getProperty("InvisibleToOthers"),
+      };
+    }
     this.dispatchDepth++;
+    const deferred: Array<() => boolean> = [];
+    this.deferredStack.push(deferred);
     try {
       let changed = false;
       for (const cmd of this.keyCommands()) {
         if (strokesEqual(cmd.stroke, stroke)) changed = cmd.perform() || changed;
       }
+      for (let i = deferred.length - 1; i >= 0; i--) {
+        changed = deferred[i]() || changed;
+      }
       return changed;
     } finally {
+      this.deferredStack.pop();
       this.dispatchDepth--;
+      if (topLevel) this.preDispatchSnapshot = previousSnapshot;
     }
+  }
+
+  /** Queue a post-inner trait action for the current key event (or run it now). */
+  deferAfterDispatch(fn: () => boolean): void {
+    const current = this.deferredStack[this.deferredStack.length - 1];
+    if (current) current.push(fn);
+    else fn();
+  }
+
+  dispatchSnapshotLocalizedName(): string | null {
+    return this.preDispatchSnapshot?.localizedName ?? null;
+  }
+
+  dispatchSnapshotInvisibleToOthers(): string | null {
+    return this.preDispatchSnapshot?.invisibleToOthers ?? null;
   }
 
   /**

@@ -10,6 +10,8 @@ import { parseBoardArchive } from "./vmod/board-archive";
 import { archiveKind, buildFileEntry, expandBundle, type BundleBoard } from "./vmod/bundle";
 import { drawFromDeck, instantiateDecks, shuffleDeck, type DeckState } from "./model/deck";
 import { setGlobalProperties } from "./model/globals";
+import { setPieceEnvironment } from "./model/environment";
+import { mapCreateReport, mapMoveReport, resolveMapFormats } from "./model/map-report";
 import { htmlLabelImage } from "./board/html-label";
 import { HexGridModel } from "./vmod/hexgrid";
 import { readVassalSave, writeVassalSave, type MapImportState } from "./vmod/vsav";
@@ -370,8 +372,28 @@ class App {
       onDeckMenu: (id, cx, cy) => this.deckMenu(id, cx, cy),
       onChange: () => this.map.requestDraw(),
       onViewChanged: () => this.overview?.refresh(),
-      // Map moveWithinFormat: "$pieceName$ moves $previousLocation$ -> $location$ *"
-      onMoved: (p, from, to) => this.chatter.add(`${p.name()} moves ${from} -> ${to} *`),
+      // Map MovementReporter: moveWithinFormat / moveToFormat (Chatter prefix "* ")
+      onMoved: (p, from, to) => {
+        const line = mapMoveReport(p, this.currentMap, {
+          fromLocation: from,
+          toLocation: to,
+          autoReport: this.model.autoReportEnabled,
+        });
+        if (line) this.chatter.add(line);
+      },
+    });
+    setPieceEnvironment({
+      autoReportEnabled: () => this.model.autoReportEnabled,
+      mapName: (piece) => this.mapDefForPiece(piece)?.name ?? null,
+      locationName: (piece) => this.locationOfPiece(piece),
+      changeFormat: (piece) => {
+        const map = this.mapDefForPiece(piece);
+        if (!map) return "";
+        // Map.isChangeReportingEnabled() is static true unless a Global Key
+        // Command is suppressing reports; no suppress command is wired yet.
+        return resolveMapFormats(map).changeFormat;
+      },
+      changeReportingEnabled: () => true,
     });
     this.map.setPieceScale(this.pieceScale);
     // Trait edits committed asynchronously (PropertySheet dialog keystrokes)
@@ -885,11 +907,24 @@ class App {
     piece.y = y;
     piece.mapId = this.currentMap.name;
     this.map.addPiece(piece);
-    // Map createFormat: "$pieceName$ created in $location$ *"
-    const loc = this.map.locationOf(piece);
-    this.chatter.add(loc
-      ? `${piece.name()} created in ${loc} *`
-      : `Placed ${piece.name()} on ${this.currentMap.name}.`);
+    // Map MovementReporter createFormat (AddPiece on the map via piece drop).
+    const line = mapCreateReport(
+      piece,
+      this.currentMap,
+      this.map.locationOf(piece),
+      this.model.autoReportEnabled,
+    );
+    if (line) this.chatter.add(line);
+  }
+
+  private mapDefForPiece(piece: GamePiece): MapDef | null {
+    return this.model.maps.find((m) => m.name === piece.mapId) ?? this.currentMap ?? null;
+  }
+
+  private locationOfPiece(piece: GamePiece): string | null {
+    if (!this.map) return null;
+    if (piece.mapId && this.currentMap && piece.mapId !== this.currentMap.name) return null;
+    return this.map.locationOf(piece);
   }
 
   /**
@@ -923,7 +958,11 @@ class App {
     this.flushPieceEffects(piece);
     if (piece.pendingDelete) {
       piece.pendingDelete = false;
-      this.deletePiece(piece);
+      if (piece.pendingLegacyDeleteReport) {
+        piece.pendingLegacyDeleteReport = false;
+        this.legacyBasicReport(piece, "deleted");
+      }
+      this.deletePiece(piece, false);
       return;
     }
     if (piece.pendingClone) {
@@ -934,18 +973,29 @@ class App {
       copy.mapId = piece.mapId;
       copy.paletteCategory = piece.paletteCategory;
       this.map.addPiece(copy);
-      this.chatter.add(`Cloned ${piece.name()}.`);
+      if (piece.pendingLegacyCloneReport) {
+        piece.pendingLegacyCloneReport = false;
+        this.legacyBasicReport(piece, "cloned");
+      }
     }
     this.map.requestDraw();
     // refresh lock label in case it changed
     this.refreshSelectionToolbar();
   }
 
+  /** BasicPiece.clone_report / delete_report (legacy clone/delete keys). */
+  private legacyBasicReport(piece: GamePiece, verb: "cloned" | "deleted"): void {
+    if (!this.model.autoReportEnabled) return;
+    if (piece.getProperty("InvisibleToOthers") === "true") return;
+    const loc = this.locationOfPiece(piece);
+    const name = piece.localizedName();
+    this.chatter.add(loc ? `* ${name} ${verb} in ${loc} *` : `* ${name} ${verb} *`);
+  }
+
   /** Consume trait-queued reports and PlaceMarker/Replace/PlaceDM spawns. */
   private flushPieceEffects(piece: GamePiece): void {
     for (const line of piece.pendingReports.splice(0)) {
-      const loc = this.map.locationOf(piece) ?? this.currentMap.name;
-      this.chatter.add(line.replace(/\$(location|newLocation|oldLocation)\$/g, loc).trim());
+      this.chatter.add(line);
     }
     for (const pl of piece.pendingPlacements.splice(0)) {
       const def = this.resolvePlacementDef(pl.spec);
@@ -956,9 +1006,13 @@ class App {
       marker.x = pl.replaceSelf ? piece.x : piece.x + pl.dx;
       marker.y = pl.replaceSelf ? piece.y : piece.y + pl.dy;
       this.map.addPiece(marker, pl.replaceSelf);
-      const loc = this.map.locationOf(marker);
-      this.chatter.add(`${marker.name() || "Marker"} placed${loc ? ` in ${loc}` : ""}.`);
-      if (pl.replaceSelf) this.deletePiece(piece);
+      if (pl.markerText) {
+        const loc = this.locationOfPiece(piece);
+        if (loc && piece.getProperty("InvisibleToOthers") !== "true") {
+          this.chatter.add(` * ${loc}:  ${piece.name()} ${pl.markerText} * `);
+        }
+      }
+      if (pl.replaceSelf) this.deletePiece(piece, false);
     }
   }
 
@@ -986,13 +1040,13 @@ class App {
   private deleteSelected(): boolean {
     const selected = this.selectedPieces();
     if (!selected.length) return false;
-    for (const p of selected) this.deletePiece(p);
+    for (const p of selected) this.deletePiece(p, true);
     return true;
   }
 
-  private deletePiece(piece: GamePiece): void {
+  private deletePiece(piece: GamePiece, announce = true): void {
     this.map.removePiece(piece);
-    this.chatter.add(`Deleted ${piece.name()}.`);
+    if (announce) this.chatter.add(`Deleted ${piece.name()}.`);
   }
 
   private markMoved(): boolean {

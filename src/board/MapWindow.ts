@@ -34,7 +34,7 @@ export interface MapCallbacks {
   /** Fired after every redraw — camera or content changed (overview repaints). */
   onViewChanged?: () => void;
   /** A drag ended with the piece in a new grid location (hex move report). */
-  onMoved?: (piece: GamePiece, from: string, to: string) => void;
+  onMoved?: (piece: GamePiece, from: string | null, to: string | null) => void;
 }
 
 /** A DrawPile rendered on the map: a pile of pieces players draw from. */
@@ -93,7 +93,8 @@ export class MapWindow {
   /** Map edge buffer: boards + board-relative grids anchor here. */
   private boardOrigin = { x: 0, y: 0 };
   private hexGrid: HexGridModel | null = null;
-  private dragStartLocs = new Map<GamePiece, string>();
+  private dragStartLocs = new Map<GamePiece, string | null>();
+  private dragMoved = false;
   private measureMode = false;
   private measure: { sx: number; sy: number; ex: number; ey: number } | null = null;
 
@@ -382,11 +383,13 @@ export class MapWindow {
 
   setPiecePosition(piece: GamePiece, x: number, y: number): void {
     const from = this.locationOf(piece);
+    const oldX = piece.x;
+    const oldY = piece.y;
     const snapped = this.snap(x, y);
     piece.x = snapped.x;
     piece.y = snapped.y;
     const to = this.locationOf(piece);
-    if (from && to && from !== to) this.cb.onMoved?.(piece, from, to);
+    if (piece.x !== oldX || piece.y !== oldY) this.cb.onMoved?.(piece, from, to);
     this.updateMoved(piece);
     this.select(piece);
     this.cb.onChange();
@@ -1087,11 +1090,9 @@ export class MapWindow {
         this.mode = "drag";
         this.dragPieces = this.getSelectedPieces().filter((p) => !p.isImmobile());
         this.dragStartLocs.clear();
-        if (this.hexGrid) {
-          for (const piece of this.dragPieces) {
-            const loc = this.locationOf(piece);
-            if (loc) this.dragStartLocs.set(piece, loc);
-          }
+        this.dragMoved = false;
+        for (const piece of this.dragPieces) {
+          this.dragStartLocs.set(piece, this.locationOf(piece));
         }
       } else {
         this.mode = "idle";
@@ -1144,6 +1145,8 @@ export class MapWindow {
         this.mode = "drag";
         this.dragPieces = [piece];
         this.dragStartLocs.clear();
+        this.dragStartLocs.set(piece, this.locationOf(piece));
+        this.dragMoved = true;
       } else {
         this.mode = "idle";
       }
@@ -1171,6 +1174,7 @@ export class MapWindow {
     const dy = p.y - prev.y;
 
     if (this.mode === "drag" && this.dragPieces.length) {
+      if (moved > 6) this.dragMoved = true;
       for (const piece of this.dragPieces) {
         piece.x += dx / this.cam.scale;
         piece.y += dy / this.cam.scale;
@@ -1192,16 +1196,18 @@ export class MapWindow {
     }
     this.pointers.delete(e.pointerId);
     if (this.mode === "drag" && this.dragPieces.length) {
+      const dragged = this.dragMoved;
       for (const piece of this.dragPieces) {
         const snapped = piece.ignoresGrid() ? { x: piece.x, y: piece.y } : this.snap(piece.x, piece.y);
         piece.x = snapped.x;
         piece.y = snapped.y;
-        const from = this.dragStartLocs.get(piece);
+        const from = this.dragStartLocs.get(piece) ?? null;
         const to = this.locationOf(piece);
-        if (from && to && from !== to) this.cb.onMoved?.(piece, from, to);
+        if (dragged) this.cb.onMoved?.(piece, from, to);
         this.updateMoved(piece);
       }
       this.dragStartLocs.clear();
+      this.dragMoved = false;
       this.cb.onChange();
     }
     if (this.mode === "marquee" && this.marquee) this.finishMarquee(e);

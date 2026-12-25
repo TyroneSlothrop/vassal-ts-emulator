@@ -52,6 +52,17 @@ export function evaluateFormattedText(fmt: string, lookup: PropertyLookup): stri
   return substituteProperties(fmt, lookup);
 }
 
+/**
+ * FormattedString.getLocalizedText port: Java's localized evaluation omits
+ * unresolved `$property$` references (FormattedStringExpression appends
+ * nothing unless !localized) and BeanShell null results become "".
+ */
+export function evaluateLocalizedFormattedText(fmt: string, lookup: PropertyLookup): string {
+  const t = fmt.trim();
+  if (t.startsWith("{") && t.endsWith("}")) return evaluateValue(fmt, lookup) ?? "";
+  return fmt.replace(/\$([^$]+)\$/g, (_whole, name: string) => lookup(name) ?? "");
+}
+
 // ---- old-style conditions ---------------------------------------------------
 
 function evalOldStyle(s: string, lookup: PropertyLookup): boolean {

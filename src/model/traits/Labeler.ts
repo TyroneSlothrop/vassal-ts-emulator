@@ -1,4 +1,5 @@
 import { SequenceDecoder } from "../../vmod/sequence";
+import { evaluateLocalizedFormattedText } from "../../vmod/expression";
 import type { GamePiece, KeyCommand, LabelPlacement, LabelStyle, Trait } from "../piece";
 import { parseKeyStroke, type KeyStroke } from "../keystroke";
 import { parseVassalColor } from "../color";
@@ -42,6 +43,10 @@ export class Labeler implements Trait {
   private fontFamily = "Dialog";
   private fontStyle = 0; // java.awt.Font.PLAIN
   private rotateDegrees = 0;
+  /** nameFormat (Java Labeler nameFormat): `$pieceName$ ($label$)` default. */
+  private nameFormat = "$pieceName$ ($label$)";
+  /** alwaysUseFormat: evaluate nameFormat even while the label state is blank. */
+  private alwaysUseFormat = false;
 
   constructor(type: string) {
     const st = new SequenceDecoder(type.substring(this.id.length), ";");
@@ -59,11 +64,14 @@ export class Labeler implements Trait {
       vJust: st.nextTokenOr("b"),
       hJust: st.nextTokenOr("c"),
     };
-    st.nextTokenOr(""); // nameFormat
+    // Java Labeler.clean: `$PieceName$` would recurse; rewrite to lowercase.
+    this.nameFormat = st.nextTokenOr("$pieceName$ ($label$)").replace(/\$PieceName\$/g, "$pieceName$");
     this.fontFamily = st.nextTokenOr("Dialog");
     this.fontStyle = st.nextInt(0);
     this.rotateDegrees = st.nextInt(0);
     this.propertyName = st.nextTokenOr("TextLabel");
+    st.nextTokenOr(""); // description
+    this.alwaysUseFormat = st.nextBoolean(false);
   }
 
   labelPlacement(): LabelPlacement | null {
@@ -105,6 +113,35 @@ export class Labeler implements Trait {
     // Raw (unsubstituted) label, so a $label$ ref can't recurse.
     if (key === "LabelText" || key === "label" || key === this.propertyName) return this.label;
     return null;
+  }
+
+  /**
+   * Java Labeler.getLocalizedLabel(): the label state is itself a
+   * FormattedString evaluated against the outermost piece; `$pieceName$` is
+   * pre-bound to the inner piece name to stop recursion.
+   */
+  private localizedLabel(piece: GamePiece): string {
+    if (!this.label) return "";
+    let raw = this.label;
+    const selfRef = `$${this.propertyName}$`;
+    if (this.propertyName) {
+      while (raw.includes(selfRef)) raw = raw.replace(selfRef, "");
+    }
+    const innerName = piece.name(); // Java setLabel pre-binds pieceName to inner name
+    return evaluateLocalizedFormattedText(raw, (key) => key === "pieceName" ? innerName : piece.getProperty(key));
+  }
+
+  /** Java Labeler.getLocalizedName: nameFormat with pieceName=$inner$ and label=$label$. */
+  localizedName(piece: GamePiece, inner: string): string {
+    if (this.label.length === 0 && !this.alwaysUseFormat) return inner;
+    const props: Record<string, string> = {
+      pieceName: inner,
+      label: this.localizedLabel(piece),
+    };
+    return evaluateLocalizedFormattedText(this.nameFormat, (key) => {
+      if (Object.prototype.hasOwnProperty.call(props, key)) return props[key];
+      return piece.getProperty(key);
+    });
   }
 
   keyCommands(_piece: GamePiece): KeyCommand[] {

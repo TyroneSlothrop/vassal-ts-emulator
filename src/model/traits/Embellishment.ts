@@ -113,13 +113,24 @@ export class Embellishment implements Trait {
     return l >= 1 ? l : 1; // 1-based; default to first level
   }
 
+  private evaluatingLevel = false;
+
   /** Evaluate the followProperty expression against the piece's properties and set value.
    *  lookup: (key: string) => string | null — typically piece.getProperty(key)
    *  This mirrors Java Embellishment.checkPropertyLevel().
    */
   evaluateLevel(lookup: (key: string) => string | null): void {
     if (!this.followProperty || this.propertyName.length === 0) return;
+    if (this.evaluatingLevel) return;
+    this.evaluatingLevel = true;
+    try {
+      this.evaluateLevelInner(lookup);
+    } finally {
+      this.evaluatingLevel = false;
+    }
+  }
 
+  private evaluateLevelInner(lookup: (key: string) => string | null): void {
     // Java Expression.createSimplePropertyExpression: a `{…}` token is a
     // BeanShell expression, anything else is a plain property name.
     const pn = this.propertyName.trim();
@@ -159,7 +170,10 @@ export class Embellishment implements Trait {
    * Java Embellishment.getProperty: layer name exposes `<name>_Level`,
    * `<name>_Active`, `<name>_Name` and `<name>_Image`.
    */
-  getProperty(key: string): string | null {
+  getProperty(key: string, piece?: GamePiece): string | null {
+    if (piece && this.followProperty) {
+      this.evaluateLevel((k) => piece.getProperty(k));
+    }
     if (key === this.name + "_Image") {
       return this.isActive() ? this.images[this.level() - 1] ?? "" : "";
     }
@@ -169,6 +183,28 @@ export class Embellishment implements Trait {
     if (key === this.name + "_Level") return String(this.value);
     if (key === this.name + "_Active") return String(this.isActive());
     return null;
+  }
+
+  /**
+   * Java Embellishment.getName(true): level names use '+' as a prefix/suffix
+   * marker around the inner localized name (`+ (stand)` appends " (stand)";
+   * `smoke +` prepends "smoke "; a plain name replaces the inner name).
+   */
+  localizedName(piece: GamePiece, inner: string): string {
+    this.evaluateLevel((k) => piece.getProperty(k));
+    const idx = this.value - 1;
+    const cname = this.value > 0 && idx >= 0 && idx < this.levelNames.length
+      ? this.levelNames[idx]
+      : "";
+    if (!cname) return inner;
+    const parts = cname.split("+");
+    const first = parts[0] ?? "";
+    if (parts.length > 1) {
+      const second = parts[1] ?? "";
+      if (first.length === 0) return inner + second;
+      return first + inner;
+    }
+    return first;
   }
 
   /** Render the active layer images for this emb2 trait.
@@ -236,5 +272,7 @@ export class Embellishment implements Trait {
 
 /** Level names carry a +prefix/+suffix marker char; the property strips it. */
 function stripNameMarker(levelName: string): string {
-  return levelName.startsWith("+") ? levelName.substring(1) : levelName;
+  if (levelName.startsWith("+")) return levelName.substring(1);
+  if (levelName.endsWith("+")) return levelName.substring(0, levelName.length - 1);
+  return levelName;
 }
