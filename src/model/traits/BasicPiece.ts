@@ -40,20 +40,33 @@ export class BasicPiece implements Trait {
     return null;
   }
 
+  /** BasicPiece is the innermost GamePiece: its localized name is its real name. */
+  localizedName(): string {
+    return this.commonName;
+  }
+
   keyCommands(piece: GamePiece): KeyCommand[] {
     const out: KeyCommand[] = [];
     if (this.cloneKey) {
       out.push({
         name: "",
         stroke: keyStrokeFromChar(this.cloneKey, 128),
-        perform: () => ((piece.pendingClone = true), true),
+        perform: () => {
+          piece.pendingClone = true;
+          piece.pendingLegacyCloneReport = true;
+          return true;
+        },
       });
     }
     if (this.deleteKey) {
       out.push({
         name: "",
         stroke: keyStrokeFromChar(this.deleteKey, 128),
-        perform: () => ((piece.pendingDelete = true), true),
+        perform: () => {
+          piece.pendingDelete = true;
+          piece.pendingLegacyDeleteReport = true;
+          return true;
+        },
       });
     }
     return out;

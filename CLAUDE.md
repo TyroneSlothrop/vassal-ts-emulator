@@ -45,9 +45,13 @@ A **GamePiece is an ordered chain of "traits" (Decorators)**, serialized as a ta
 | `replace;` | Replace | PlaceMarker that replaces this piece (vehicle→wreck, kill) | `traits/PlaceMarker.ts` |
 | `report;` | ReportState | chat line when the piece receives a keystroke | `traits/ReportState.ts` |
 | `translate;` | Translate | move fixed distance (e.g. six hex-direction commands) | `traits/Translate.ts` |
-| `obs` / `hide` / `calcProp` | Obscurable (Mask) / Hideable / CalculatedProperty | fog / hidden side / computed prop | later |
+| `obs` | Obscurable (Mask) | flip/mask cards, back-side image | `traits/Obscurable.ts` |
+| `return` | ReturnToDeck | return card to named/selected DrawPile | `traits/ReturnToDeck.ts` |
+| `hide` / `calcProp` | Hideable / CalculatedProperty | hidden side / computed prop | later |
 
-**Custom traits** (from a module's own Java classes, `$VASL_SRC/counters/*.java`) live under `traits/custom/`: `conceal;`/`concealment;` = Concealable/Concealment (the "?" overlay/counter), `info;` = TextInfo (Ctrl+I rules text), `placeDM;` = PlaceDM (a guarded PlaceMarker), `moved;` = MarkMoved (`traits/custom/MovedMarker.ts`). Property/BeanShell-subset expressions: `vmod/expression.ts` (unsupported syntax degrades to false/no-op, never crashes). Trait-queued side effects (`pendingPlacements`, `pendingReports`) are flushed by `app.flushPieceEffects` after every command.
+**Custom traits** (from a module's own Java classes, `$VASL_SRC/counters/*.java`) live under `traits/custom/`: `conceal;`/`concealment;` = Concealable/Concealment (the "?" overlay/counter), `info;` = TextInfo (Ctrl+I rules text), `placeDM;` = PlaceDM (a guarded PlaceMarker), `moved;` = MarkMoved (`traits/custom/MovedMarker.ts`). Stock `obs;` = Obscurable/Mask (`traits/Obscurable.ts`: back-side image drawing, Flip/Reveal/Mask command, `Obscured`/`ObscuredToOthers`/`obs;` properties, localized mask-name composition) and `return;` = ReturnToDeck (`traits/ReturnToDeck.ts`: fixed/selectable destination deck, consumed via `pendingReturn`). Property/BeanShell-subset expressions: `vmod/expression.ts` (unsupported syntax degrades to false/no-op, never crashes). Trait-queued side effects (`pendingPlacements`, `pendingReports`, `pendingReturn`) are flushed by `app.flushPieceEffects`/`runCommand` after every command.
+
+**Decks** (`model/deck.ts`): DrawPile/Deck contents are live stack entries bottom→top, retaining materialized pieces across ReturnToDeck/draw cycles; `shuffle="Always"` draws random remaining cards, otherwise top; face-down decks render their top piece's Obscurable back (`maskOverride:"nobody"`), and drawing applies `Deck.pieceRemoved`'s `ObscuredToOthers` mask rule (`faceDown && !drawFaceUp`). Deck right-click menus follow the DrawPile attributes (allowMultiple/allowSelect/shuffle=Via Menu/reshuffleCommand/faceDown=Via Menu or MenuDefaultUp/reversible); reshuffling returns a discard pile's contents to `reshuffleTarget` and reports `reshuffleMessage`; dropping a dragged piece on a deck footprint merges it into that deck.
 
 **Context menu = union of every trait's `keyCommands()`** (mirrors `VASSAL/build/module/map/MenuDisplayer` + `Decorator.getKeyCommands`). **Toolbar = the Map's child components** (Zoomer, LOS_Thread, GlobalMap, ImageSaver, ToolbarMenu).
 
@@ -107,7 +111,7 @@ Module counter SVGs may reference raster depictions (`xlink:href="svg/….png"`)
 
 ## Board model (typical extension-heavy module)
 
-- **Multiple Map windows**: a main table plus card/staging maps. Each Map is its own canvas + camera.
+- **Multiple Map windows**: a main table plus card/staging maps. Each Map is its own canvas + camera. Switching maps auto-selects the map's BoardPicker `<setup>` default or its single non-reversible board, sets the map's `backgroundcolor` (`MapWindow.setBackgroundColor`), renders imageless color-sized boards (`width×height×color`), and shows SetupStack contents only while their `owningBoard` is active.
 - **Z-order layers**: the main map's `LayeredPieceCollection layerOrder` (e.g. `…Terrain,…,Objectives,…,Vehicle,Infantry,Template`). A piece's z-index = index of its `Layer` property value in that list (the `mark;Layer` trait).
 - **Background**: a board is one image, or composed of obstacle/terrain pieces; smoke/VFX are pieces on upper layers.
 - **Lock**: `Immobilized` pieces don't drag; the UI also offers a manual lock toggle.
@@ -152,5 +156,5 @@ Load a `.vmod` (and optional `.vmdx`/extension archives) via the multi-file pick
 All three reference modules load and play (see PLAN.MD "Status"); `TODO.md` tracks the live checklist. Known limitations:
 - **NamedKeyStrokes** (RotateRight, …): menu commands work; keyboard shortcuts on extension pieces need a name→physical-key map. Base pieces already rotate via raw keys (Ctrl+Right, unit-tested).
 - Java VASSAL `.vsav` is the canonical save/load path; remaining work is fuller deck/list/window semantics and manual jar validation of exported saves.
-- Unimplemented traits are no-ops (GlobalKeyCommand, stock `obs;` behaviors, `nonRect`, SendToLocation, SetGlobalProperty). Add as needed via the porting workflow.
+- Unimplemented traits are no-ops (GlobalKeyCommand, `nonRect`, SendToLocation, SetGlobalProperty). Add as needed via the porting workflow.
 - Custom module command encoders can't run; `.vsav` `!VCSK` obfuscation is implemented; BeanShell expressions are a safe subset only.

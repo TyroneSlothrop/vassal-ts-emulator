@@ -1137,3 +1137,233 @@ img.module-tb-icon {
 .chart-image img {
   display: block;
 }
+
+/* PropertySheet dialog (Java PropertySheetForm): modal window over the map. */
+.ps-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4vh 3vw;
+  background: rgba(0, 0, 0, 0.45);
+}
+.ps-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 94vw);
+  max-height: 88vh;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+}
+.ps-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 8px 8px 8px 14px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+}
+.ps-title {
+  flex: 1 1 auto;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ps-close {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  border-radius: 6px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.ps-close:hover {
+  background: var(--line);
+  color: var(--text);
+}
+.ps-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.ps-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px 16px;
+  background: var(--panel);
+}
+.ps-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 44%) 1fr;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+}
+.ps-row-wide {
+  grid-template-columns: 1fr;
+  gap: 4px;
+}
+.ps-label {
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.ps-input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--panel-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.ps-input:focus {
+  outline: none;
+  box-shadow: var(--focus);
+}
+.ps-textarea {
+  resize: vertical;
+  min-height: 72px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.ps-tick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ps-tick-val,
+.ps-tick-max {
+  width: 56px;
+  flex: 0 0 auto;
+}
+.ps-tick-sep {
+  color: var(--muted);
+}
+.ps-tick-marks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+}
+.ps-tick-checkbox {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.ps-tick-mark {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  background: var(--panel-3);
+  border: 1px solid var(--muted);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.ps-tick-mark.filled {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.ps-section {
+  margin: 8px 0 2px;
+  padding: 4px 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+.ps-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.ps-btn {
+  padding: 6px 16px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--accent);
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.ps-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Module-declared form background (light grey in most modules): dark ink. */
+.ps-form.ps-form-light,
+.ps-form.ps-form-light .ps-label,
+.ps-form.ps-form-light .ps-input {
+  color: #202327;
+}
+.ps-form.ps-form-light .ps-input {
+  background: #fff;
+  border-color: #b9bec6;
+}
+.ps-form.ps-form-light .ps-section {
+  color: #4a4f57;
+  border-bottom-color: #c4c9d0;
+}
+.ps-form.ps-form-light .ps-tick-sep {
+  color: #4a4f57;
+}
+.ps-form.ps-form-light .ps-tick-mark {
+  background: #fff;
+  border-color: #6b7078;
+}
+.ps-form.ps-form-light .ps-tick-mark.filled {
+  background: #202327;
+  border-color: #202327;
+}
+.ps-input {
+  -webkit-user-select: text;
+  user-select: text;
+}
+@media (max-width: 720px) {
+  .ps-backdrop {
+    padding: 0;
+    align-items: stretch;
+  }
+  .ps-dialog {
+    width: 100vw;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: 0;
+  }
+  .ps-row {
+    grid-template-columns: minmax(84px, 38%) 1fr;
+    min-height: 40px;
+  }
+  .ps-input {
+    min-height: 36px;
+  }
+}

@@ -8,6 +8,7 @@ import { ReportState } from "../src/model/traits/ReportState";
 import { Concealable } from "../src/model/traits/custom/Concealable";
 import { TextInfo } from "../src/model/traits/custom/TextInfo";
 import { MovedMarker } from "../src/model/traits/custom/MovedMarker";
+import { setPieceEnvironment } from "../src/model/environment";
 
 function pieceWith(...traits: ConstructorParameters<typeof GamePiece>[0]): GamePiece {
   return new GamePiece(traits);
@@ -90,10 +91,15 @@ describe("PlaceMarker family", () => {
 
 describe("ReportState (report;)", () => {
   it("queues a substituted report when its key fires", () => {
-    const rs = new ReportState("report;66\\,130;$pieceName$ breaks in $location$;;");
-    const piece = pieceWith(rs, new BasicPiece("piece;K;D;;4-6-7"));
-    for (const c of piece.keyCommands()) c.perform();
-    expect(piece.pendingReports).toEqual(["4-6-7 breaks in $location$"]);
+    setPieceEnvironment({ locationName: () => "A1" });
+    try {
+      const rs = new ReportState("report;66\\,130;$pieceName$ breaks in $location$;;");
+      const piece = pieceWith(rs, new BasicPiece("piece;K;D;;4-6-7"));
+      for (const c of piece.keyCommands()) c.perform();
+      expect(piece.pendingReports).toEqual(["* 4-6-7 breaks in A1"]);
+    } finally {
+      setPieceEnvironment(null);
+    }
   });
 });
 

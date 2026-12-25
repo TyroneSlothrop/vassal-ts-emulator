@@ -116,6 +116,19 @@ export interface MapDef {
   zoomer?: ZoomerDef;
   /** Map-level GlobalMap (overview) definition, if declared. */
   globalMap?: GlobalMapDef;
+  /** Map window background (Java Map.backgroundcolor), CSS color. */
+  backgroundColor?: string;
+  /** BoardPicker saved setup board name (``<setup>`` first layout entry). */
+  defaultBoard?: string;
+  /** Auto-report formats (Java Map attributes; absent = Java default). */
+  createFormat?: string;
+  moveWithinFormat?: string;
+  moveToFormat?: string;
+  changeFormat?: string;
+  /** Java Map.onlyReportChangedLocation (default false). */
+  onlyReportChangedLocation?: boolean;
+  /** Legacy Map suppressAuto attribute (blanks moveWithinFormat). */
+  suppressAuto?: boolean;
 }
 
 export interface DrawPileDef {
@@ -125,16 +138,35 @@ export interface DrawPileDef {
   y: number;
   width: number;
   height: number;
+  /** Draw new cards face up (Java drawFaceUp); otherwise the deck's faceDown mask applies. */
   drawFaceUp: boolean;
-  /** "Always" / "Never" / "Use Menu" — whether contents sit face down. */
+  /** "Always" / "Never" / "Via right-click Menu" / "MenuDefaultUp" — deck face-down state. */
   faceDown: string;
-  /** "Always" (default) / "Never" / "Use Menu" — shuffle at game start. */
+  /** "Always" (random remaining draw) / "Never" / "Via right-click Menu" (top + Shuffle menu). */
   shuffle: string;
   shuffleCommand: string;
   /** Pile outline color as "r,g,b", or null. */
   color: string | null;
   /** Board this pile belongs to; shown only while that board is in play. */
   owningBoard: string | null;
+  /** Java DrawPile/Deck attributes used by context menus. */
+  drawOutline?: boolean;
+  allowMultiple?: boolean;
+  allowSelect?: boolean;
+  drawMultipleMessage?: string;
+  drawSpecificMessage?: string;
+  faceUpMessage?: string;
+  faceDownMessage?: string;
+  selectDisplayProperty?: string;
+  selectSortProperty?: string;
+  maxStack?: number;
+  reversible?: boolean;
+  reverseCommand?: string;
+  /** Deck-level send-to-deck (discard pile Return to Deck / reshuffle). */
+  reshufflable?: boolean;
+  reshuffleCommand?: string;
+  reshuffleTarget?: string;
+  reshuffleMessage?: string;
   slots: PieceSlotDef[];
 }
 
@@ -196,6 +228,8 @@ export interface ModuleModel {
    * reporting `DR`/`dr` rolls by category); enables the chatter's DR/dr row.
    */
   hasDiceBot: boolean;
+  /** GlobalOptions.autoReportEnabled() (autoReport="Always" or prefs). */
+  autoReportEnabled: boolean;
 }
 
 export interface PredefinedSetupDef {
@@ -259,6 +293,7 @@ const T = {
   diceButton: NS + "module.DiceButton",
   predefinedSetup: NS + "module.PredefinedSetup",
   globalProperty: NS + "module.properties.GlobalProperty",
+  globalOptions: NS + "module.GlobalOptions",
   pieceSlot: NS + "widget.PieceSlot",
   cardSlot: NS + "widget.CardSlot",
   losThread: NS + "module.map.LOS_Thread",
@@ -430,7 +465,22 @@ export function parseBuildFile(xml: string): ModuleModel {
     prototypes: parsePrototypes(doc),
     toolbar: parseToolbar(root, maps),
     hasDiceBot: /<[\w$.]*DiceBot[\s/>]/.test(xml),
+    autoReportEnabled: parseAutoReportEnabled(doc),
   };
+}
+
+/**
+ * GlobalOptions.autoReport: "Always" (default) / "Never" / prompt-preference.
+ * The browser has no preference dialog yet; the prompt fallback matches
+ * GlobalOptions.isEnabled, where a missing boolean preference is false.
+ */
+function parseAutoReportEnabled(doc: Document): boolean {
+  const el = doc.getElementsByTagName(T.globalOptions)[0];
+  const raw = el?.getAttribute("autoReport");
+  if (!raw) return true; // GlobalOptions default ALWAYS
+  if (raw === "Always") return true;
+  if (raw === "Never") return false;
+  return false;
 }
 
 /**
@@ -715,6 +765,7 @@ export function boardKey(board: BoardDef): string {
  * prototypes are folded in by the caller. Board/window ids stay separate.
  */
 export function mergeModuleInto(base: ModuleModel, other: ModuleModel): void {
+  base.autoReportEnabled ||= other.autoReportEnabled;
   if (other.palette && base.palette) {
     const group: WidgetNode = {
       name: other.name || "Module",
@@ -812,9 +863,13 @@ function parseMap(mapEl: Element): MapDef {
     edgeHeight = Number.parseInt(h, 10) || 0;
   }
 
+  const attr = (name: string): string | undefined =>
+    mapEl.hasAttribute(name) ? mapEl.getAttribute(name) ?? "" : undefined;
   return {
     name: mapEl.getAttribute("mapName") ?? mapEl.getAttribute("buttonName") ?? "Map",
     buttonName: mapEl.getAttribute("buttonName") ?? mapEl.getAttribute("mapName") ?? "Map",
+    ...(cssColor(mapEl.getAttribute("backgroundcolor")) ? { backgroundColor: cssColor(mapEl.getAttribute("backgroundcolor"))! } : {}),
+    ...(parseDefaultBoard(mapEl) ? { defaultBoard: parseDefaultBoard(mapEl)! } : {}),
     boards,
     drawPiles: parseDrawPiles(mapEl),
     setupStacks: parseSetupStacks(mapEl),
@@ -824,6 +879,14 @@ function parseMap(mapEl: Element): MapDef {
     edgeHeight,
     ...(losThread ? { losThread } : {}),
     ...(stackMetrics ? { stackMetrics } : {}),
+    ...(attr("createFormat") !== undefined ? { createFormat: attr("createFormat") } : {}),
+    ...(attr("moveWithinFormat") !== undefined ? { moveWithinFormat: attr("moveWithinFormat") } : {}),
+    ...(attr("moveToFormat") !== undefined ? { moveToFormat: attr("moveToFormat") } : {}),
+    ...(attr("changeFormat") !== undefined ? { changeFormat: attr("changeFormat") } : {}),
+    ...(attr("onlyReportChangedLocation") !== undefined
+      ? { onlyReportChangedLocation: attr("onlyReportChangedLocation") === "true" }
+      : {}),
+    ...(attr("suppressAuto") !== undefined ? { suppressAuto: attr("suppressAuto") === "true" } : {}),
   };
 }
 
@@ -835,6 +898,19 @@ function parseMap(mapEl: Element): MapDef {
 const MAP_TAGS = new Set<string>([T.map, T.privateMap, T.playerHand]);
 function mapElements(scope: Document | Element): Element[] {
   return Array.from(scope.getElementsByTagName("*")).filter((el) => MAP_TAGS.has(el.tagName));
+}
+
+/** BoardPicker saved layout: first tab-delimited board name after the picker label. */
+function parseDefaultBoard(mapEl: Element): string | null {
+  const picker = mapEl.getElementsByTagName(T.boardPicker)[0];
+  if (!picker) return null;
+  const setup = Array.from(picker.children).find((c) => c.tagName === "setup" || c.tagName.endsWith(".setup"));
+  const raw = setup?.textContent?.trim();
+  if (!raw) return null;
+  const firstLine = raw.split(/\r?\n/)[0] ?? "";
+  const parts = firstLine.split("\t");
+  const name = (parts.length > 1 ? parts[1] : parts[0] ?? "").trim();
+  return name || null;
 }
 
 function parseBoard(el: Element): BoardDef {
@@ -927,6 +1003,22 @@ function parseDrawPiles(mapEl: Element): DrawPileDef[] {
     shuffleCommand: el.getAttribute("shuffleCommand") ?? "",
     color: el.getAttribute("color"),
     owningBoard: el.getAttribute("owningBoard"),
+    ...(el.hasAttribute("draw") ? { drawOutline: el.getAttribute("draw") === "true" } : {}),
+    allowMultiple: el.getAttribute("allowMultiple") === "true",
+    allowSelect: el.getAttribute("allowSelect") === "true",
+    drawMultipleMessage: el.getAttribute("drawMultipleMessage") ?? "Draw multiple cards",
+    drawSpecificMessage: el.getAttribute("drawSpecificMessage") ?? "Draw specific cards",
+    faceUpMessage: el.getAttribute("faceUpMessage") ?? "Face up",
+    faceDownMessage: el.getAttribute("faceDownMessage") ?? "Face down",
+    selectDisplayProperty: el.getAttribute("selectDisplayProperty") ?? "$BasicName$",
+    selectSortProperty: el.getAttribute("selectSortProperty") ?? "",
+    maxStack: parseInt(el.getAttribute("maxStack") ?? "10", 10) || 10,
+    reversible: el.getAttribute("reversible") === "true",
+    reverseCommand: el.getAttribute("reverseCommand") ?? "Reverse",
+    ...(el.hasAttribute("reshufflable") ? { reshufflable: el.getAttribute("reshufflable") === "true" } : {}),
+    reshuffleCommand: el.getAttribute("reshuffleCommand") ?? "",
+    reshuffleTarget: el.getAttribute("reshuffleTarget") ?? "",
+    reshuffleMessage: el.getAttribute("reshuffleMessage") ?? "",
     slots: Array.from(el.children)
       .filter((child) => child.tagName === T.pieceSlot || child.tagName === T.cardSlot)
       .map((child) => parseSlot(child)),

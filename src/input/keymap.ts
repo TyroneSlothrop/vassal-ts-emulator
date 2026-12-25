@@ -31,6 +31,8 @@ export function installKeymap(opts: {
     const matched = piece.keyCommands().filter((cmd) => cmd.stroke && matchesEvent(cmd.stroke, e));
     if (matched.length === 0) return;
     e.preventDefault();
-    for (const cmd of matched) opts.run(piece, cmd);
+    // performCommand dispatches the stroke through the whole decorator chain
+    // once; calling it per matched command would replay every trait twice.
+    opts.run(piece, matched[0]);
   });
 }

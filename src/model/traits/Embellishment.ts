@@ -1,6 +1,7 @@
 import { SequenceDecoder } from "../../vmod/sequence";
 import type { GamePiece, KeyCommand, LayerImage, Trait } from "../piece";
 import { keyStrokeFromChar, parseKeyStroke, type KeyStroke } from "../keystroke";
+import { evaluateValue } from "../../vmod/expression";
 
 /**
  * `emb2;...` — the Layer trait: how pieces cycle equipment states and
@@ -35,6 +36,12 @@ export class Embellishment implements Trait {
   /** Current level value; |value| = level (1-based), <=0 means inactive. */
   private value = 0;
 
+  /** Property name / BeanShell expression to follow (e.g. "{((SoldierStatusID == 2) ? 1 : 2)}" or "SoldierStatusID") */
+  public propertyName = "";
+
+  /** Whether this layer follows a property to determine its active level. */
+  public followProperty = false;
+
   constructor(type: string) {
     const st = new SequenceDecoder(type.substring(this.id.length), ";");
     this.activateCommand = st.nextTokenOr("");
@@ -58,8 +65,8 @@ export class Embellishment implements Trait {
     this.name = st.nextTokenOr("");
     st.nextTokenOr(""); // rndKey
     st.nextTokenOr(""); // rndText
-    st.nextBoolean(false); // followProperty
-    st.nextTokenOr(""); // propertyName
+    this.followProperty = st.nextBoolean(false); // followProperty boolean
+    this.propertyName = st.nextTokenOr(""); // propertyName token (may be {…} BeanShell expression)
     this.firstLevel = st.nextInt(1); // firstLevelValue
     const version = st.nextInt(0);
     this.alwaysActive = st.nextBoolean(true);
@@ -93,19 +100,118 @@ export class Embellishment implements Trait {
     return String(this.value);
   }
 
-  /** Every level image name (all levels, not just the active one). */
+  /** every level image name (all levels, not just the active one). */
   allImages(): string[] {
     return this.images.filter(Boolean);
   }
 
-  private isActive(): boolean {
+  isActive(): boolean {
     return this.value > 0;
   }
-  private level(): number {
+  level(): number {
     const l = Math.abs(this.value);
     return l >= 1 ? l : 1; // 1-based; default to first level
   }
 
+  private evaluatingLevel = false;
+
+  /** Evaluate the followProperty expression against the piece's properties and set value.
+   *  lookup: (key: string) => string | null — typically piece.getProperty(key)
+   *  This mirrors Java Embellishment.checkPropertyLevel().
+   */
+  evaluateLevel(lookup: (key: string) => string | null): void {
+    if (!this.followProperty || this.propertyName.length === 0) return;
+    if (this.evaluatingLevel) return;
+    this.evaluatingLevel = true;
+    try {
+      this.evaluateLevelInner(lookup);
+    } finally {
+      this.evaluatingLevel = false;
+    }
+  }
+
+  private evaluateLevelInner(lookup: (key: string) => string | null): void {
+    // Java Expression.createSimplePropertyExpression: a `{…}` token is a
+    // BeanShell expression, anything else is a plain property name.
+    const pn = this.propertyName.trim();
+    let evaluated: string | null;
+    if (pn.startsWith("{") && pn.endsWith("}")) {
+      evaluated = evaluateValue(pn, lookup);
+    } else {
+      evaluated = lookup(pn);
+    }
+    // Java: a null/empty value falls back to firstLevelValue.
+    if (evaluated == null || evaluated === "") evaluated = String(this.firstLevel);
+
+    let level: number;
+    try {
+      const val = parseInt(evaluated, 10);
+      if (Number.isNaN(val)) {
+        // fallback: treat non-numeric as firstLevelValue → level 1
+        level = this.firstLevel;
+      } else {
+        // Java: int v = Integer.parseInt(val) - firstLevelValue + 1;
+        //       if (v <= 0) v = 1; if (v > nValues) v = nValues;
+        level = val - this.firstLevel + 1;
+        if (level <= 0) level = 1;
+        const n = this.images.length;
+        if (n > 0 && level > n) level = n;
+      }
+    } catch {
+      level = this.firstLevel;
+    }
+
+    // Java: value = isActive() ? v : -v;
+    // After evaluation, value drives active state: positive = active level, inactive = -level.
+    this.value = this.isActive() ? level : -level;
+  }
+
+  /**
+   * Java Embellishment.getProperty: layer name exposes `<name>_Level`,
+   * `<name>_Active`, `<name>_Name` and `<name>_Image`.
+   */
+  getProperty(key: string, piece?: GamePiece): string | null {
+    if (piece && this.followProperty) {
+      this.evaluateLevel((k) => piece.getProperty(k));
+    }
+    if (key === this.name + "_Image") {
+      return this.isActive() ? this.images[this.level() - 1] ?? "" : "";
+    }
+    if (key === this.name + "_Name") {
+      return this.isActive() ? stripNameMarker(this.levelNames[this.level() - 1] ?? "") : "";
+    }
+    if (key === this.name + "_Level") return String(this.value);
+    if (key === this.name + "_Active") return String(this.isActive());
+    return null;
+  }
+
+  /**
+   * Java Embellishment.getName(true): level names use '+' as a prefix/suffix
+   * marker around the inner localized name (`+ (stand)` appends " (stand)";
+   * `smoke +` prepends "smoke "; a plain name replaces the inner name).
+   */
+  localizedName(piece: GamePiece, inner: string): string {
+    this.evaluateLevel((k) => piece.getProperty(k));
+    const idx = this.value - 1;
+    const cname = this.value > 0 && idx >= 0 && idx < this.levelNames.length
+      ? this.levelNames[idx]
+      : "";
+    if (!cname) return inner;
+    const parts = cname.split("+");
+    const first = parts[0] ?? "";
+    if (parts.length > 1) {
+      const second = parts[1] ?? "";
+      if (first.length === 0) return inner + second;
+      return first + inner;
+    }
+    return first;
+  }
+
+  /** Render the active layer images for this emb2 trait.
+   *  Note: followProperty evaluation is the responsibility of the caller
+   *  (activeLayers in piece.ts), which has piece context for property lookup.
+   *  This method uses the stored value set by the caller.
+   */
   layerImages(): LayerImage[] {
     if (!this.isActive()) return [];
     const idx = this.level() - 1;
@@ -114,23 +220,7 @@ export class Embellishment implements Trait {
     return [{ name, xOff: this.xOff, yOff: this.yOff, scale: this.scale, underneath: this.underneath }];
   }
 
-  getProperty(key: string): string | null {
-    // Expose the active level name so labels/menus can read it.
-    if (key === "LayerLevelName") {
-      const idx = this.level() - 1;
-      return this.isActive() ? this.levelNames[idx] ?? "" : "";
-    }
-    // Java Embellishment property surface: <name>_Image/_Name/_Level/_Active.
-    if (key === this.name + "_Image") return this.value > 0 ? this.images[this.value - 1] ?? "" : "";
-    if (key === this.name + "_Name") {
-      return this.value > 0 ? stripNameMarker(this.levelNames[this.value - 1] ?? "") : "";
-    }
-    if (key === this.name + "_Level") return String(this.value);
-    if (key === this.name + "_Active") return String(this.isActive());
-    return null;
-  }
-
-  private setLevel(newLevel: number): void {
+  setLevel(newLevel: number): void {
     const n = this.images.length;
     if (this.loop) {
       newLevel = ((newLevel - 1 + n) % n) + 1;
@@ -144,7 +234,9 @@ export class Embellishment implements Trait {
     const out: KeyCommand[] = [];
     // Menu names are the module's own, verbatim — Java only lists commands
     // with non-empty text; empty-named ones stay keyboard-only here.
-    if (this.activateKey || this.activateCommand) {
+    // Embellishment.myGetKeyCommands: an alwaysActive layer never offers
+    // Activate (it is permanently shown; activation is meaningless).
+    if (!this.alwaysActive && (this.activateKey || this.activateCommand)) {
       out.push({
         name: this.activateCommand,
         stroke: this.activateKey,
@@ -180,5 +272,7 @@ export class Embellishment implements Trait {
 
 /** Level names carry a +prefix/+suffix marker char; the property strips it. */
 function stripNameMarker(levelName: string): string {
-  return levelName.startsWith("+") ? levelName.substring(1) : levelName;
+  if (levelName.startsWith("+")) return levelName.substring(1);
+  if (levelName.endsWith("+")) return levelName.substring(0, levelName.length - 1);
+  return levelName;
 }

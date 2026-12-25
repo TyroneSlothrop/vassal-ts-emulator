@@ -8,8 +8,21 @@ import { applyPredefinedSetupBoards } from "./vmod/predefined-setups";
 import { buildPiece, setPrototypes } from "./vmod/piece-type";
 import { parseBoardArchive } from "./vmod/board-archive";
 import { archiveKind, buildFileEntry, expandBundle, type BundleBoard } from "./vmod/bundle";
-import { drawFromDeck, instantiateDecks, shuffleDeck, type DeckState } from "./model/deck";
-import { setGlobalProperties } from "./model/globals";
+import {
+  addPieceToDeck,
+  deckTopPiece,
+  drawFromDeck,
+  flipDeck,
+  instantiateDecks,
+  reverseDeck,
+  shuffleDeck,
+  transferDeckContents,
+  type DeckState,
+} from "./model/deck";
+import { getGlobalProperty, setGlobalProperties } from "./model/globals";
+import { evaluateLocalizedFormattedText } from "./vmod/expression";
+import { setPieceEnvironment } from "./model/environment";
+import { mapCreateReport, mapMoveReport, resolveMapFormats } from "./model/map-report";
 import { htmlLabelImage } from "./board/html-label";
 import { HexGridModel } from "./vmod/hexgrid";
 import { readVassalSave, writeVassalSave, type MapImportState } from "./vmod/vsav";
@@ -29,6 +42,7 @@ import { TurnTrackerView } from "./ui/TurnTrackerView";
 import { emptyNotes, flattenNotes, notesSummary, type NotesState, type SecretNote } from "./vmod/notes";
 import { decodeTurnCommand, encodeTurnCommand, formatTurn, initialTurnState, nextTurn, prevTurn, turnLevelValues, TURN_PREFIX, type TurnState } from "./vmod/turn";
 import type { ToolbarItemDef, TurnTrackerDef } from "./vmod/toolbar-defs";
+import { setPieceChangedHandler } from "./model/events";
 import { installKeymap } from "./input/keymap";
 import type { GamePiece, KeyCommand } from "./model/piece";
 
@@ -39,11 +53,19 @@ interface CardDeckState {
   remaining: PieceSlotDef[];
 }
 
+interface SetupStackRuntime {
+  owningBoard: string | null;
+  pieces: GamePiece[];
+  active: boolean;
+}
+
 interface MapState {
   boardImage: string | null;
   pieces: GamePiece[];
   /** Live DrawPile decks on this map (instantiated at new-game setup). */
   decks: DeckState[];
+  /** SetupStack contents, activated only while their owning board is in play. */
+  setupStacks: SetupStackRuntime[];
 }
 
 /**
@@ -179,8 +201,10 @@ class App {
     for (const m of this.model.maps) {
       const st = this.stateFor(m);
       st.decks = instantiateDecks(m);
-      for (const ss of m.setupStacks ?? []) {
-        for (const slot of ss.slots) {
+      st.setupStacks = (m.setupStacks ?? []).map((ss) => ({
+        owningBoard: ss.owningBoard ?? null,
+        active: false,
+        pieces: ss.slots.flatMap((slot) => {
           try {
             const piece = buildPiece(slot.def);
             // Java SetupStack.setup: position translates by the owning
@@ -189,12 +213,13 @@ class App {
             piece.y = ss.y + (m.edgeHeight ?? 0);
             piece.mapId = m.name;
             piece.paletteCategory = slot.category ?? null;
-            st.pieces.push(piece);
+            return [piece];
           } catch (err) {
             console.error("setup stack piece failed:", ss.name, err);
+            return [];
           }
-        }
-      }
+        }),
+      }));
     }
 
     // Lazy board-archive directory: the module ships no boards; a manifest
@@ -369,10 +394,56 @@ class App {
       onDeckMenu: (id, cx, cy) => this.deckMenu(id, cx, cy),
       onChange: () => this.map.requestDraw(),
       onViewChanged: () => this.overview?.refresh(),
-      // Map moveWithinFormat: "$pieceName$ moves $previousLocation$ -> $location$ *"
-      onMoved: (p, from, to) => this.chatter.add(`${p.name()} moves ${from} -> ${to} *`),
+      // Map MovementReporter: moveWithinFormat / moveToFormat (Chatter prefix "* ")
+      onMoved: (p, from, to) => {
+        const line = mapMoveReport(p, this.currentMap, {
+          fromLocation: from,
+          toLocation: to,
+          autoReport: this.model.autoReportEnabled,
+        });
+        if (line) this.chatter.add(line);
+      },
+      // Java PieceMover merges pieces dropped on a Deck's footprint into it.
+      onDragEnd: (dropped) => {
+        let absorbed = false;
+        for (const piece of dropped) {
+          if (!this.stateFor(this.currentMap).pieces.includes(piece)) continue;
+          const deckView = this.map.deckAtWorld(piece.x, piece.y);
+          if (!deckView) continue;
+          const deck = this.findDeck(deckView.id);
+          if (!deck) continue;
+          this.map.removePiece(piece);
+          piece.x = deck.def.x + (this.currentMap.edgeWidth ?? 0);
+          piece.y = deck.def.y + (this.currentMap.edgeHeight ?? 0);
+          addPieceToDeck(deck, piece);
+          absorbed = true;
+        }
+        if (absorbed) this.refreshDecks();
+      },
+    });
+    setPieceEnvironment({
+      autoReportEnabled: () => this.model.autoReportEnabled,
+      mapName: (piece) => this.mapDefForPiece(piece)?.name ?? null,
+      locationName: (piece) => this.locationOfPiece(piece),
+      changeFormat: (piece) => {
+        const map = this.mapDefForPiece(piece);
+        if (!map) return "";
+        // Map.isChangeReportingEnabled() is static true unless a Global Key
+        // Command is suppressing reports; no suppress command is wired yet.
+        return resolveMapFormats(map).changeFormat;
+      },
+      changeReportingEnabled: () => true,
     });
     this.map.setPieceScale(this.pieceScale);
+    // Trait edits committed asynchronously (PropertySheet dialog keystrokes)
+    // must repaint the board immediately — without this hook the piece only
+    // refreshed on the next pointer interaction (Java commits per keystroke
+    // for PropertySheet's COMMIT_IMMEDIATELY modules).
+    setPieceChangedHandler((p) => {
+      this.map?.requestDraw();
+      if (this.map?.getSelected() === p) this.refreshSelectionToolbar();
+      this.overview?.refresh();
+    });
     this.toolbar.setScenarios(this.scenarioSetups());
     this.switchMap(this.currentMap);
 
@@ -381,19 +452,6 @@ class App {
       run: (p, cmd) => this.runCommand(p, cmd),
       deleteSelected: () => this.deleteSelected(),
     });
-
-    // Default board: the loader-provided preference (preset data / ?board=),
-    // each entry tried as exact name then substring; else Java BoardPicker
-    // parity — auto-pick only a map's single non-reversible board.
-    const boards = this.currentMap.boards;
-    let defaultBoard: BoardDef | undefined;
-    for (const want of this.defaultBoards) {
-      defaultBoard = boards.find((b) => b.name === want)
-        ?? boards.find((b) => b.name.toLowerCase().includes(want.toLowerCase()));
-      if (defaultBoard) break;
-    }
-    if (!defaultBoard && boards.length === 1 && !boards[0].reversible) defaultBoard = boards[0];
-    if (defaultBoard) this.toolbar.selectBoardByName(defaultBoard.name);
 
     // Debug hook for automated verification (harmless in production).
     (window as unknown as { __vb: unknown }).__vb = {
@@ -741,17 +799,65 @@ class App {
     return true;
   }
 
+  /** Java BoardPicker default: BoardPicker setup layout, loader preset, or single board. */
+  private defaultBoardFor(m: MapDef): BoardDef | null {
+    const boards = m.boards;
+    if (!boards.length) return null;
+    for (const want of this.defaultBoards) {
+      const match = boards.find((b) => b.name === want)
+        ?? boards.find((b) => b.name.toLowerCase().includes(want.toLowerCase()));
+      if (match) return match;
+    }
+    if (m.defaultBoard) {
+      const saved = boards.find((b) => b.name === m.defaultBoard || boardKey(b) === m.defaultBoard);
+      if (saved) return saved;
+    }
+    if (boards.length === 1 && !boards[0].reversible) return boards[0];
+    return null;
+  }
+
+  private activeBoardName(m: MapDef, state: MapState): string | null {
+    const key = state.boardImage;
+    return key ? m.boards.find((b) => boardKey(b) === key)?.name ?? null : null;
+  }
+
+  /** Show SetupStack contents only while their owning board is the active board. */
+  private syncSetupStacks(m: MapDef, state: MapState): void {
+    const boardName = this.activeBoardName(m, state);
+    for (const ss of state.setupStacks ?? []) {
+      const active = !ss.owningBoard || ss.owningBoard === boardName;
+      if (active && !ss.active) {
+        for (const p of ss.pieces) if (!state.pieces.includes(p)) state.pieces.push(p);
+        ss.active = true;
+      } else if (!active && ss.active) {
+        const drop = new Set(ss.pieces);
+        for (let i = state.pieces.length - 1; i >= 0; i--) {
+          if (drop.has(state.pieces[i])) state.pieces.splice(i, 1);
+        }
+        ss.active = false;
+      }
+    }
+  }
+
   private switchMap(m: MapDef): void {
     this.currentMap = m;
     const state = this.stateFor(m);
+    // Maps open with their BoardPicker default board; previously only the
+    // initial map got one, leaving Player tables and Setup maps blank.
+    if (!state.boardImage) {
+      const def = this.defaultBoardFor(m);
+      if (def) state.boardImage = boardKey(def);
+    }
     this.toolbar.setCurrentMap(m.name);
     this.toolbar.setBoards(m);
     this.toolbar.setBoardImage(state.boardImage);
+    this.map.setBackgroundColor(m.backgroundColor ?? null);
     this.map.setBoardDefs(m.boards);
     this.map.setLayerOrder(m.layerOrder);
     this.map.setLosThread(m.losThread ?? null);
     this.map.setStackMetrics(m.stackMetrics ?? null);
     this.map.setBoardOrigin(m.edgeWidth ?? 0, m.edgeHeight ?? 0);
+    this.syncSetupStacks(m, state);
     this.map.setPieces(state.pieces);
     this.map.setBoard(state.boardImage);
     this.applyBoardGrid(state.boardImage);
@@ -777,6 +883,9 @@ class App {
     this.toolbar.setBoardImage(imageName);
     this.map.setBoard(imageName);
     this.applyBoardGrid(imageName);
+    this.syncSetupStacks(this.currentMap, state);
+    this.map.setPieces(state.pieces);
+    this.refreshDecks();
   }
 
   /** Attach the active board's hex grid, if any, to the map window. */
@@ -849,7 +958,7 @@ class App {
   private stateFor(map: MapDef): MapState {
     let state = this.mapStates.get(map.name);
     if (!state) {
-      state = { boardImage: null, pieces: [], decks: [] };
+      state = { boardImage: null, pieces: [], decks: [], setupStacks: [] };
       this.mapStates.set(map.name, state);
     }
     return state;
@@ -875,11 +984,24 @@ class App {
     piece.y = y;
     piece.mapId = this.currentMap.name;
     this.map.addPiece(piece);
-    // Map createFormat: "$pieceName$ created in $location$ *"
-    const loc = this.map.locationOf(piece);
-    this.chatter.add(loc
-      ? `${piece.name()} created in ${loc} *`
-      : `Placed ${piece.name()} on ${this.currentMap.name}.`);
+    // Map MovementReporter createFormat (AddPiece on the map via piece drop).
+    const line = mapCreateReport(
+      piece,
+      this.currentMap,
+      this.map.locationOf(piece),
+      this.model.autoReportEnabled,
+    );
+    if (line) this.chatter.add(line);
+  }
+
+  private mapDefForPiece(piece: GamePiece): MapDef | null {
+    return this.model.maps.find((m) => m.name === piece.mapId) ?? this.currentMap ?? null;
+  }
+
+  private locationOfPiece(piece: GamePiece): string | null {
+    if (!this.map) return null;
+    if (piece.mapId && this.currentMap && piece.mapId !== this.currentMap.name) return null;
+    return this.map.locationOf(piece);
   }
 
   /**
@@ -904,11 +1026,26 @@ class App {
 
   /** Run a command, then resolve any delete/clone/place/report it requested. */
   private runCommand(piece: GamePiece, cmd: KeyCommand): void {
-    cmd.perform();
+    // Java KeyCommand.actionPerformed fires the command's keystroke at the
+    // whole piece (outer.keyEvent), so every trait bound to that stroke acts —
+    // e.g. a macro menu row whose real work lives in an unnamed
+    // DynamicProperty command sharing the NamedKeyStroke. Menu-only commands
+    // (no keystroke) just perform their own action.
+    piece.performCommand(cmd);
     this.flushPieceEffects(piece);
+    if (piece.pendingReturn) {
+      const req = piece.pendingReturn;
+      piece.pendingReturn = null;
+      this.returnPieceToDeck(piece, req);
+      return;
+    }
     if (piece.pendingDelete) {
       piece.pendingDelete = false;
-      this.deletePiece(piece);
+      if (piece.pendingLegacyDeleteReport) {
+        piece.pendingLegacyDeleteReport = false;
+        this.legacyBasicReport(piece, "deleted");
+      }
+      this.deletePiece(piece, false);
       return;
     }
     if (piece.pendingClone) {
@@ -919,18 +1056,29 @@ class App {
       copy.mapId = piece.mapId;
       copy.paletteCategory = piece.paletteCategory;
       this.map.addPiece(copy);
-      this.chatter.add(`Cloned ${piece.name()}.`);
+      if (piece.pendingLegacyCloneReport) {
+        piece.pendingLegacyCloneReport = false;
+        this.legacyBasicReport(piece, "cloned");
+      }
     }
     this.map.requestDraw();
     // refresh lock label in case it changed
     this.refreshSelectionToolbar();
   }
 
+  /** BasicPiece.clone_report / delete_report (legacy clone/delete keys). */
+  private legacyBasicReport(piece: GamePiece, verb: "cloned" | "deleted"): void {
+    if (!this.model.autoReportEnabled) return;
+    if (piece.getProperty("InvisibleToOthers") === "true") return;
+    const loc = this.locationOfPiece(piece);
+    const name = piece.localizedName();
+    this.chatter.add(loc ? `* ${name} ${verb} in ${loc} *` : `* ${name} ${verb} *`);
+  }
+
   /** Consume trait-queued reports and PlaceMarker/Replace/PlaceDM spawns. */
   private flushPieceEffects(piece: GamePiece): void {
     for (const line of piece.pendingReports.splice(0)) {
-      const loc = this.map.locationOf(piece) ?? this.currentMap.name;
-      this.chatter.add(line.replace(/\$(location|newLocation|oldLocation)\$/g, loc).trim());
+      this.chatter.add(line);
     }
     for (const pl of piece.pendingPlacements.splice(0)) {
       const def = this.resolvePlacementDef(pl.spec);
@@ -941,9 +1089,13 @@ class App {
       marker.x = pl.replaceSelf ? piece.x : piece.x + pl.dx;
       marker.y = pl.replaceSelf ? piece.y : piece.y + pl.dy;
       this.map.addPiece(marker, pl.replaceSelf);
-      const loc = this.map.locationOf(marker);
-      this.chatter.add(`${marker.name() || "Marker"} placed${loc ? ` in ${loc}` : ""}.`);
-      if (pl.replaceSelf) this.deletePiece(piece);
+      if (pl.markerText) {
+        const loc = this.locationOfPiece(piece);
+        if (loc && piece.getProperty("InvisibleToOthers") !== "true") {
+          this.chatter.add(` * ${loc}:  ${piece.name()} ${pl.markerText} * `);
+        }
+      }
+      if (pl.replaceSelf) this.deletePiece(piece, false);
     }
   }
 
@@ -971,13 +1123,13 @@ class App {
   private deleteSelected(): boolean {
     const selected = this.selectedPieces();
     if (!selected.length) return false;
-    for (const p of selected) this.deletePiece(p);
+    for (const p of selected) this.deletePiece(p, true);
     return true;
   }
 
-  private deletePiece(piece: GamePiece): void {
+  private deletePiece(piece: GamePiece, announce = true): void {
     this.map.removePiece(piece);
-    this.chatter.add(`Deleted ${piece.name()}.`);
+    if (announce) this.chatter.add(`Deleted ${piece.name()}.`);
   }
 
   private markMoved(): boolean {
@@ -1017,21 +1169,8 @@ class App {
     const boardName = this.currentBoardName();
     this.map.setDecks(
       state.decks
-        .filter((d) => {
-          if (!d.def.owningBoard) return true;
-          // Hide only when the owning board exists on this map and another
-          // board is currently in play (we render one board at a time).
-          const owned = this.currentMap.boards.some((b) => b.name === d.def.owningBoard);
-          return !owned || boardName === d.def.owningBoard || boardName == null;
-        })
+        .filter((d) => !d.def.owningBoard || d.def.owningBoard === boardName)
         .map((d) => {
-          if (!d.topPiece && !d.faceDown && d.remaining.length) {
-            try {
-              d.topPiece = buildPiece(d.remaining[0].def);
-            } catch {
-              d.topPiece = null;
-            }
-          }
           // DrawPile subclasses SetupStack: positions offset by the edge
           // buffer (owning-board origin) like at-start stacks.
           return {
@@ -1044,7 +1183,8 @@ class App {
             name: d.def.name,
             color: cssColor(d.def.color),
             faceDown: d.faceDown,
-            topPiece: d.faceDown ? null : d.topPiece,
+            topPiece: deckTopPiece(d),
+            drawOutline: d.def.drawOutline,
           };
         }),
     );
@@ -1060,29 +1200,58 @@ class App {
     return this.stateFor(this.currentMap).decks.find((d) => d.id === id || d.def.name === id) ?? null;
   }
 
+  /** DrawPile.findDrawPile: deck names are unique module-wide; prefer current map. */
+  private findDeckRef(name: string): { map: MapDef; deck: DeckState } | null {
+    const wanted = name.trim();
+    if (!wanted) return null;
+    const maps = [this.currentMap, ...this.model.maps.filter((m) => m !== this.currentMap)];
+    for (const m of maps) {
+      const deck = this.stateFor(m).decks.find(
+        (d) => d.def.name === wanted || d.id === wanted || d.id === `${m.name}:${wanted}`,
+      );
+      if (deck) return { map: m, deck };
+    }
+    return null;
+  }
+
+  private allDeckNames(): string[] {
+    const out: string[] = [];
+    for (const m of this.model.maps) {
+      for (const d of this.stateFor(m).decks) if (!out.includes(d.def.name)) out.push(d.def.name);
+    }
+    return out;
+  }
+
   /** Draw the top piece of a map deck onto the table (drag or menu). */
-  private deckDraw(id: string, atX?: number, atY?: number): GamePiece | null {
+  private deckDraw(id: string, atX?: number, atY?: number, specificName?: string): GamePiece | null {
     const deck = this.findDeck(id);
     if (!deck) return null;
-    const slot = drawFromDeck(deck);
-    if (!slot) return null;
-    let piece: GamePiece;
-    try {
-      piece = buildPiece(slot.def);
-    } catch (err) {
-      console.error("deck draw failed:", deck.def.name, err);
-      return null;
+    let drawn: ReturnType<typeof drawFromDeck>;
+    if (specificName != null) {
+      const idx = deck.remaining.findIndex((e) => e.slot?.name === specificName || e.piece?.name() === specificName);
+      if (idx < 0) return null;
+      const [entry] = deck.remaining.splice(idx, 1);
+      const piece = entry.piece ?? buildPiece(entry.slot!.def);
+      entry.piece = piece;
+      piece.setObscuredToOthers(deck.faceDown && !deck.def.drawFaceUp);
+      deck.topPiece = null;
+      drawn = { slot: entry.slot, piece };
+    } else {
+      drawn = drawFromDeck(deck);
     }
+    if (!drawn) return null;
+    const { slot, piece } = drawn;
     piece.x = atX ?? deck.def.x + (this.currentMap.edgeWidth ?? 0) + (deck.def.width || 72);
     piece.y = atY ?? deck.def.y + (this.currentMap.edgeHeight ?? 0);
     piece.mapId = this.currentMap.name;
-    piece.paletteCategory = slot.category ?? null;
+    piece.paletteCategory = slot?.category ?? piece.paletteCategory ?? null;
     this.map.addPiece(piece);
-    this.chatter.add(`Drew ${slot.name || piece.name() || "a piece"} from ${deck.def.name} (${deck.remaining.length} left).`);
+    this.chatter.add(`Drew ${slot?.name || piece.name() || "a piece"} from ${deck.def.name} (${deck.remaining.length} left).`);
     this.refreshDecks();
     return piece;
   }
 
+  /** Deck right-click menu: Java Deck key commands + convenience Draw. */
   private deckMenu(id: string, clientX: number, clientY: number): void {
     const deck = this.findDeck(id);
     if (!deck) return;
@@ -1090,7 +1259,31 @@ class App {
     if (deck.remaining.length > 0) {
       commands.push({ name: "Draw", stroke: null, perform: () => this.deckDraw(id) != null });
     }
-    if (deck.remaining.length > 1) {
+    if (deck.def.allowMultiple && deck.remaining.length > 0) {
+      commands.push({
+        name: deck.def.drawMultipleMessage || "Draw multiple cards",
+        stroke: null,
+        perform: () => {
+          const raw = window.prompt(deck.def.drawMultipleMessage || "Draw multiple cards", "2");
+          if (raw == null) return false;
+          const n = Math.max(0, Math.min(deck.remaining.length, Number.parseInt(raw, 10) || 0));
+          for (let i = 0; i < n; i++) this.deckDraw(id);
+          return n > 0;
+        },
+      });
+    }
+    if (deck.def.allowSelect && deck.remaining.length > 0) {
+      commands.push({
+        name: deck.def.drawSpecificMessage || "Draw specific cards",
+        stroke: null,
+        perform: () => {
+          const raw = window.prompt(deck.def.drawSpecificMessage || "Draw specific cards", "");
+          if (!raw) return false;
+          return this.deckDraw(id, undefined, undefined, raw.trim()) != null;
+        },
+      });
+    }
+    if (deck.def.shuffle === "Via right-click Menu") {
       commands.push({
         name: deck.def.shuffleCommand || "Shuffle",
         stroke: null,
@@ -1102,11 +1295,90 @@ class App {
         },
       });
     }
+    if (deck.def.reshuffleCommand) {
+      commands.push({
+        name: deck.def.reshuffleCommand,
+        stroke: null,
+        perform: () => this.reshuffleDeckTo(deck),
+      });
+    }
+    if (deck.def.faceDown === "Via right-click Menu" || deck.def.faceDown === "MenuDefaultUp") {
+      const label = deck.faceDown
+        ? deck.def.faceUpMessage || "Face up"
+        : deck.def.faceDownMessage || "Face down";
+      commands.push({
+        name: label,
+        stroke: null,
+        perform: () => {
+          flipDeck(deck);
+          this.refreshDecks();
+          return true;
+        },
+      });
+    }
+    if (deck.def.reversible) {
+      commands.push({
+        name: deck.def.reverseCommand || "Reverse",
+        stroke: null,
+        perform: () => {
+          reverseDeck(deck);
+          this.refreshDecks();
+          return true;
+        },
+      });
+    }
     if (!commands.length) return;
-    ContextMenu.showCommands(commands, clientX, clientY, (cmd) => {
+    ContextMenu.showCommands([...commands], clientX, clientY, (cmd) => {
       cmd.perform();
       this.map.requestDraw();
     });
+  }
+
+  /** Deck.sendToDeck: return every card in this deck to the configured target deck. */
+  private reshuffleDeckTo(deck: DeckState): boolean {
+    const targetName = deck.def.reshuffleTarget;
+    if (!targetName || targetName === "<none>" || deck.remaining.length === 0) return false;
+    const ref = this.findDeckRef(targetName);
+    if (!ref) return false;
+    const target = ref.deck;
+    // Move live entries bottom→top; the target deck's own draw order/Shuffle
+    // command controls how they are drawn next.
+    transferDeckContents(deck, target);
+    this.refreshDecks();
+    const msg = deck.def.reshuffleMessage;
+    if (msg) {
+      const text = evaluateLocalizedFormattedText(msg, (key) => {
+        if (key === "deckName") return deck.def.name;
+        if (key === "commandName") return deck.def.reshuffleCommand ?? "";
+        if (key === "playerName") return getGlobalProperty("playerName") ?? "Player";
+        return getGlobalProperty(key);
+      });
+      if (text) this.chatter.add(`* ${text}`);
+    }
+    return true;
+  }
+
+  /** ReturnToDeck trait: move the piece back into its named DrawPile stack. */
+  private returnPieceToDeck(piece: GamePiece, req: NonNullable<GamePiece["pendingReturn"]>): void {
+    let deckName = req.deckName;
+    if (req.deckSelect) {
+      const names = this.allDeckNames();
+      const chosen = window.prompt(req.prompt || "Select destination", names[0] ?? "");
+      if (chosen == null) return;
+      deckName = chosen;
+    }
+    const ref = this.findDeckRef(deckName);
+    if (!ref) {
+      this.chatter.add(`No deck named ${deckName || "(none)"}.`);
+      return;
+    }
+    this.map.removePiece(piece);
+    piece.mapId = ref.map.name;
+    piece.x = ref.deck.def.x + (ref.map.edgeWidth ?? 0);
+    piece.y = ref.deck.def.y + (ref.map.edgeHeight ?? 0);
+    addPieceToDeck(ref.deck, piece);
+    if (ref.map === this.currentMap) this.refreshDecks();
+    this.map.requestDraw();
   }
 
   /** "Move to map ▸" — sends the selection to another map window. */
@@ -1228,10 +1500,19 @@ class App {
         boardImage: st.boardImage,
         pieces: st.pieces,
         decks: this.mapStates.get(name)?.decks ?? [],
+        // Imported saves already carry their pieces; do not re-add setup stacks.
+        setupStacks: [],
       });
     }
     for (const [name, st] of this.mapStates) {
-      if (!merged.has(name)) merged.set(name, { boardImage: null, pieces: [], decks: st.decks });
+      if (!merged.has(name)) {
+        merged.set(name, {
+          boardImage: null,
+          pieces: [],
+          decks: st.decks,
+          setupStacks: st.setupStacks.map((ss) => ({ ...ss, active: false, pieces: [...ss.pieces] })),
+        });
+      }
     }
     this.mapStates = merged;
     this.preservedSaveCommands = imported.preservedCommands;

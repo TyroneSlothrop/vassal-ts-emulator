@@ -1,7 +1,15 @@
 import { strokesEqual, type KeyStroke } from "./keystroke";
 import type { SlotCategory } from "../vmod/buildfile";
-import { substituteProperties } from "../vmod/expression";
+import { evaluateFormattedText } from "../vmod/expression";
 import { getGlobalProperty } from "./globals";
+import { Embellishment } from "./traits/Embellishment";
+
+/** A piece requested by ReturnToDeck (`return;`) to move back into a deck. */
+export interface PendingReturn {
+  deckSelect: boolean;
+  deckName: string;
+  prompt: string;
+}
 
 /**
  * A piece spawn requested by a PlaceMarker/Replace/PlaceDM trait. `spec` is
@@ -15,6 +23,21 @@ export interface PendingPlacement {
   dy: number;
   /** True when this placement replaces the requesting piece (Replace trait). */
   replaceSelf: boolean;
+  /** Optional legacy PlaceMarker markerText echoed to the chatter. */
+  markerText?: string | null;
+}
+
+/**
+ * Labeler text styling (Java Labeler font fields + colours). `fontStyle` is
+ * the AWT bitmask: 1 = bold, 2 = italic (as serialized by `myGetType`).
+ */
+export interface LabelStyle {
+  fontFamily: string;
+  fontSize: number;
+  fontStyle: number;
+  textBg?: string;
+  textFg?: string;
+  rotateDegrees?: number;
 }
 
 /**
@@ -29,6 +52,13 @@ export interface LabelPlacement {
   hOff: number;
   vJust: string;
   hJust: string;
+}
+
+/** What a Mask/Obscurable trait draws instead of the normal base counter. */
+export interface MaskedView {
+  image: string;
+  /** true: draw inner counter first, then image on top; false: hide inner counter. */
+  overlay: boolean;
 }
 
 /** A menu/keyboard action contributed by a trait. */
@@ -88,7 +118,9 @@ export interface Trait {
   getState(): string;
   keyCommands(piece: GamePiece): KeyCommand[];
 
-  getProperty?(key: string): string | null;
+  getProperty?(key: string, piece?: GamePiece): string | null;
+  /** Java GamePiece.getLocalizedName chain contribution (inner = localized inner name). */
+  localizedName?(piece: GamePiece, inner: string): string;
   /** BasicPiece: the base sprite image name. */
   baseImageName?(): string | null;
   /** FreeRotator: current rotation in degrees (clockwise-positive). */
@@ -99,8 +131,19 @@ export interface Trait {
   labelText?(): string | null;
   /** Labeler: raw markup when the label is Swing-HTML. */
   htmlLabel?(): string | null;
+  /**
+   * Mask/Obscurable drawing override. Java Obscurable.draw intercepts the
+   * inner draw: `only` paints just this image (obscured to me / deck face
+   * down), `overlay` paints the inner counter then this image on top
+   * (display style image, used while masked).
+   */
+  maskedView?(piece: GamePiece, forceObscuredBy?: string | null): MaskedView | null;
+  /** Java Obscurable setProperty("ObscuredToOthers"/"obs;"). */
+  setObscuredToOthers?(piece: GamePiece, hidden: boolean): void;
   /** Labeler: where the label anchors relative to the piece. */
   labelPlacement?(): LabelPlacement | null;
+  /** Labeler: font/colour styling (Java Labeler textFg/textBg/font fields). */
+  labelStyle?(): LabelStyle | null;
   /** Immobilized: piece ignores the map grid when moved ('g' option). */
   ignoresGrid?(): boolean;
   /** Immobilized(neverMove): trait pins the piece in place. */
@@ -135,11 +178,19 @@ export class GamePiece {
   /** Set by Delete/Clone traits; the board consumes these after a command. */
   pendingDelete = false;
   pendingClone = false;
+  /** BasicPiece legacy clone/delete keys emit their own clone_report/delete_report lines. */
+  pendingLegacyCloneReport = false;
+  pendingLegacyDeleteReport = false;
   /** Spawns requested by PlaceMarker-family traits; app consumes after a command. */
   pendingPlacements: PendingPlacement[] = [];
-  /** Report lines (already property-substituted except $location$) for the chatter. */
+  /** Final chatter lines (already formatted, including Java's "* " prefix). */
   pendingReports: string[] = [];
+  /** ReturnToDeck request consumed by the app after the command runs. */
+  pendingReturn: PendingReturn | null = null;
   private dispatchDepth = 0;
+  private deferredStack: Array<Array<() => boolean>> = [];
+  /** Snapshot captured before a top-level KeyCommand dispatch (Properties.SNAPSHOT). */
+  private preDispatchSnapshot: { localizedName: string; invisibleToOthers: string | null } | null = null;
   /** Movement trail anchor + status marker for local play. */
   trailStart: { x: number; y: number } | null = null;
   moved = false;
@@ -150,12 +201,13 @@ export class GamePiece {
   getProperty(key: string): string | null {
     for (const t of this.traits) {
       if (t.getProperty) {
-        const v = t.getProperty(key);
+        const v = t.getProperty(key, this);
         if (v != null) return v;
       }
     }
     if (key === "Moved") return this.movedStatus() ? "true" : "false";
     if (key === "BasicName" || key === "PieceName" || key === "pieceName") return this.name();
+    if (key === "LocalizedPieceName" || key === "localizedName") return this.localizedName();
     // Module GlobalProperties resolve after every trait (static values only).
     return getGlobalProperty(key);
   }
@@ -166,6 +218,38 @@ export class GamePiece {
       if (t.baseImageName) return t.getProperty?.("BasicName") ?? "";
     }
     return "";
+  }
+
+  /**
+   * Java GamePiece.getLocalizedName(): walk the decorator chain inner→outer,
+   * letting each trait transform the inner localized name (Labeler nameFormat,
+   * Embellishment level-name prefix/suffix).
+   */
+  localizedName(): string {
+    let result = "";
+    let seen = false;
+    for (let i = this.traits.length - 1; i >= 0; i--) {
+      const t = this.traits[i];
+      if (t.localizedName) {
+        result = t.localizedName(this, result);
+        seen = true;
+      }
+    }
+    return seen ? result : this.name();
+  }
+
+  /** Outermost Mask/Obscurable view intercept (Java Decorator.draw chain). */
+  maskedView(forceObscuredBy?: string | null): MaskedView | null {
+    for (const t of this.traits) {
+      const v = t.maskedView?.(this, forceObscuredBy);
+      if (v) return v;
+    }
+    return null;
+  }
+
+  /** Java Mask trait's ObscuredToOthers property (used by Deck draw / ReturnToDeck). */
+  setObscuredToOthers(hidden: boolean): void {
+    for (const t of this.traits) t.setObscuredToOthers?.(this, hidden);
   }
 
   baseImageName(): string | null {
@@ -191,9 +275,15 @@ export class GamePiece {
     // then layer on top). `traits` is stored outer→inner, so iterate reversed:
     // the innermost layer (typically the model base disc) ends up at the bottom,
     // with the body, weapons and effect overlays stacked above it.
+    // Evaluate followProperty on Embellishment traits before rendering layers,
+    // so the correct level is active based on piece properties (e.g. SoldierStatusID).
     const out: LayerImage[] = [];
     for (let i = this.traits.length - 1; i >= 0; i--) {
       const t = this.traits[i];
+      if (t instanceof Embellishment && t.followProperty && t.propertyName.length > 0) {
+        const lookup = (key: string): string | null => this.getProperty(key);
+        t.evaluateLevel(lookup);
+      }
       if (t.layerImages) out.push(...t.layerImages());
     }
     return out;
@@ -208,15 +298,22 @@ export class GamePiece {
     return out;
   }
 
-  /** Label text is a FormattedString: $property$ refs resolve on the piece. */
+  /**
+   * Label text is a FormattedString (Java): a `{…}`-wrapped string is a
+   * BeanShell expression evaluated against the piece's properties; otherwise
+   * `$property$` refs resolve on the piece, unknown refs stay verbatim.
+   * Evaluation failure falls back to the raw text.
+   */
   private substitute(text: string): string {
-    if (!text.includes("$")) return text;
-    return substituteProperties(text, (key) => this.getProperty(key));
+    if (!text.includes("$") && !(text.trim().startsWith("{") && text.trim().endsWith("}"))) {
+      return text;
+    }
+    return evaluateFormattedText(text, (key) => this.getProperty(key));
   }
 
   /** Per-label view: raw HTML when Swing-HTML, plus the plain-text fallback. */
-  labelViews(): Array<{ html: string | null; text: string | null; placement: LabelPlacement | null }> {
-    const out: Array<{ html: string | null; text: string | null; placement: LabelPlacement | null }> = [];
+  labelViews(): Array<{ html: string | null; text: string | null; placement: LabelPlacement | null; style: LabelStyle | null }> {
+    const out: Array<{ html: string | null; text: string | null; placement: LabelPlacement | null; style: LabelStyle | null }> = [];
     for (const t of this.traits) {
       if (!t.labelText && !t.htmlLabel) continue;
       const html = t.htmlLabel?.();
@@ -226,6 +323,7 @@ export class GamePiece {
           html: html ? this.substitute(html) : null,
           text: text ? this.substitute(text) : null,
           placement: t.labelPlacement?.() ?? null,
+          style: t.labelStyle?.() ?? null,
         });
       }
     }
@@ -257,19 +355,66 @@ export class GamePiece {
    * stroke performs (Java Decorator.keyEvent semantics — each trait sees the
    * stroke). Used by TriggerAction to fire its action keys. Depth-guarded so
    * mutually-triggering pieces can't loop forever.
+   *
+   * Java KeyCommand.actionPerformed snapshots the piece before the event
+   * (Properties.SNAPSHOT) and ReportState overrides keyEvent to run inner
+   * traits first. We capture the pre-event snapshot here and let ReportState
+   * defer its evaluation until the rest of the chain has run (LIFO = inner
+   * ReportState before outer ReportState, matching nested keyEvent returns).
    */
   dispatch(stroke: KeyStroke | null): boolean {
     if (!stroke || this.dispatchDepth > 10) return false;
+    const topLevel = this.dispatchDepth === 0;
+    const previousSnapshot = this.preDispatchSnapshot;
+    if (topLevel) {
+      this.preDispatchSnapshot = {
+        localizedName: this.localizedName(),
+        invisibleToOthers: this.getProperty("InvisibleToOthers"),
+      };
+    }
     this.dispatchDepth++;
+    const deferred: Array<() => boolean> = [];
+    this.deferredStack.push(deferred);
     try {
       let changed = false;
       for (const cmd of this.keyCommands()) {
         if (strokesEqual(cmd.stroke, stroke)) changed = cmd.perform() || changed;
       }
+      for (let i = deferred.length - 1; i >= 0; i--) {
+        changed = deferred[i]() || changed;
+      }
       return changed;
     } finally {
+      this.deferredStack.pop();
       this.dispatchDepth--;
+      if (topLevel) this.preDispatchSnapshot = previousSnapshot;
     }
+  }
+
+  /** Queue a post-inner trait action for the current key event (or run it now). */
+  deferAfterDispatch(fn: () => boolean): void {
+    const current = this.deferredStack[this.deferredStack.length - 1];
+    if (current) current.push(fn);
+    else fn();
+  }
+
+  dispatchSnapshotLocalizedName(): string | null {
+    return this.preDispatchSnapshot?.localizedName ?? null;
+  }
+
+  dispatchSnapshotInvisibleToOthers(): string | null {
+    return this.preDispatchSnapshot?.invisibleToOthers ?? null;
+  }
+
+  /**
+   * Java KeyCommand.actionPerformed: invoking a menu entry sends its keystroke
+   * to the whole piece (`outer.keyEvent`), so every trait bound to that stroke
+   * reacts. A command without a keystroke performs its own action. This is
+   * what makes macro menu rows work when the real work lives in an unnamed
+   * DynamicProperty command sharing the NamedKeyStroke.
+   */
+  performCommand(cmd: KeyCommand): boolean {
+    return cmd.stroke ? this.dispatch(cmd.stroke) : cmd.perform();
   }
 
   keyCommands(): KeyCommand[] {

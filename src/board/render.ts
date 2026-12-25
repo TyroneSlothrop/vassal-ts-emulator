@@ -1,6 +1,7 @@
 import type { GamePiece, LabelPlacement } from "../model/piece";
 import type { ImageStore } from "./images";
 import { htmlLabelImage } from "./html-label";
+import { labelCssFont } from "../model/label-style";
 
 export interface PieceBounds {
   hw: number;
@@ -14,6 +15,8 @@ export interface RenderOptions {
   oy?: number;
   /** Called when an async label/image finishes and a repaint is needed. */
   redraw?: () => void;
+  /** Java Deck.draw forces obs;="nobody" for face-down top cards. */
+  maskOverride?: string | null;
 }
 
 /**
@@ -29,10 +32,31 @@ export function drawPiece(ctx: CanvasRenderingContext2D, piece: GamePiece, image
   const baseName = piece.baseImageName();
   const base = images.get(baseName);
   const layers = piece.activeLayers();
+  const mask = piece.maskedView(opts.maskOverride);
   ctx.save();
   ctx.translate(piece.x + (opts.ox ?? 0), piece.y + (opts.oy ?? 0));
   const deg = piece.rotationDegrees();
   if (deg) ctx.rotate((-deg * Math.PI) / 180);
+
+  /** Draw a centered image at intrinsic size × scale. */
+  const paintImage = (imageName: string, scale: number, alpha = 1): boolean => {
+    const img = images.get(imageName);
+    if (!img || !img.loaded) return false;
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(img.img, (-img.width * scale) / 2, (-img.height * scale) / 2, img.width * scale, img.height * scale);
+    ctx.globalAlpha = 1;
+    return true;
+  };
+
+  // Obscurable obscured-to-me / plain mask view replaces the counter entirely.
+  if (mask && !mask.overlay) {
+    if (!paintImage(mask.image, pieceScale)) {
+      ctx.fillStyle = "rgba(120,140,160,0.6)";
+      ctx.fillRect(-20, -20, 40, 40);
+    }
+    ctx.restore();
+    return;
+  }
 
   if (base && base.loaded) {
     const w = base.width * pieceScale;
@@ -60,6 +84,9 @@ export function drawPiece(ctx: CanvasRenderingContext2D, piece: GamePiece, image
       ctx.drawImage(mi.img, mark.xOff * pieceScale, mark.yOff * pieceScale, mi.width * pieceScale, mi.height * pieceScale);
     }
   }
+
+  // Obscurable displayStyle G: image drawn over the inner counter while masked.
+  if (mask && mask.overlay) paintImage(mask.image, pieceScale);
 
   ctx.restore();
 
@@ -95,18 +122,26 @@ export function drawPiece(ctx: CanvasRenderingContext2D, piece: GamePiece, image
         .split("\n")
         .slice(0, 6)
         .map((t) => (t.length > 60 ? t.slice(0, 59) + "…" : t));
+      // Java Labeler: text is painted in textFg (default black); the label
+      // box gets a filled background ONLY when the module set textBg — the
+      // common case (empty textBg) is a transparent overlay, no box.
+      const fontSize = view.style?.fontSize ?? 12;
+      ctx.font = labelCssFont(view.style ?? { fontFamily: "Dialog", fontSize: 12, fontStyle: 0 });
+      const lineH = Math.ceil(fontSize * 1.25);
       const lw = Math.max(1, ...lines.map((t) => ctx.measureText(t).width));
-      const lh = lines.length * 15;
+      const lh = lines.length * lineH;
       const a = labelTopLeft(view.placement, hw, hh, lw, lh, stackY);
+      if (view.style?.textBg) {
+        ctx.fillStyle = view.style.textBg;
+        ctx.fillRect(a.x, a.y, lw, lh);
+      }
+      ctx.fillStyle = view.style?.textFg ?? "#000000";
       let ty = a.y;
       for (const text of lines) {
         const w = ctx.measureText(text).width;
         const tx = a.x + (lw - w) / 2;
-        ctx.fillStyle = "rgba(0,0,0,0.7)";
-        ctx.fillRect(tx - 2, ty - 1, w + 4, 14);
-        ctx.fillStyle = "#fff";
         ctx.fillText(text, tx, ty);
-        ty += 15;
+        ty += lineH;
       }
       if (!view.placement) stackY += lh + 2;
     }

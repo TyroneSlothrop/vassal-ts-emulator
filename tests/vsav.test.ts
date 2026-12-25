@@ -91,6 +91,7 @@ function fixtureModel(): ModuleModel {
     prototypes: new Map(),
     toolbar: [],
     hasDiceBot: false,
+    autoReportEnabled: true,
   };
 }
 

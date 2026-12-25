@@ -40,6 +40,29 @@ export function substituteProperties(fmt: string, lookup: PropertyLookup): strin
   return fmt.replace(/\$([^$]+)\$/g, (whole, name: string) => lookup(name) ?? whole);
 }
 
+/**
+ * FormattedString.getText port (Java): a `{…}`-wrapped string is a BeanShell
+ * expression evaluated against the properties; otherwise `$name$` refs
+ * substitute. Evaluation failure falls back to the raw text (our graceful
+ * degradation — Java reports an error dialog instead).
+ */
+export function evaluateFormattedText(fmt: string, lookup: PropertyLookup): string {
+  const t = fmt.trim();
+  if (t.startsWith("{") && t.endsWith("}")) return evaluateValue(fmt, lookup) ?? fmt;
+  return substituteProperties(fmt, lookup);
+}
+
+/**
+ * FormattedString.getLocalizedText port: Java's localized evaluation omits
+ * unresolved `$property$` references (FormattedStringExpression appends
+ * nothing unless !localized) and BeanShell null results become "".
+ */
+export function evaluateLocalizedFormattedText(fmt: string, lookup: PropertyLookup): string {
+  const t = fmt.trim();
+  if (t.startsWith("{") && t.endsWith("}")) return evaluateValue(fmt, lookup) ?? "";
+  return fmt.replace(/\$([^$]+)\$/g, (_whole, name: string) => lookup(name) ?? "");
+}
+
 // ---- old-style conditions ---------------------------------------------------
 
 function evalOldStyle(s: string, lookup: PropertyLookup): boolean {
@@ -119,7 +142,19 @@ class Parser {
   }
 
   parseExpression(): Value {
-    return this.parseOr();
+    // Java ternary `cond ? a : b` — the lowest-precedence BeanShell operator
+    // (Embellishment follow expressions rely on it, e.g. active level 1 or 2).
+    const cond = this.parseOr();
+    this.skipWs();
+    if (this.s[this.i] === "?") {
+      this.i++;
+      const whenTrue = this.parseExpression();
+      this.skipWs();
+      this.expect(":");
+      const whenFalse = this.parseExpression();
+      return truthy(cond) ? whenTrue : whenFalse;
+    }
+    return cond;
   }
 
   private parseOr(): Value {
@@ -175,12 +210,10 @@ class Parser {
       if (ch === "+" || ch === "-") {
         this.i++;
         const right = this.parseMultiplicative();
-        const ln = Number(left);
-        const rn = Number(right);
-        if (ch === "+" && (!Number.isFinite(ln) || !Number.isFinite(rn))) {
-          left = str(left) + str(right); // string concat, like Java
+        if (ch === "+" && !(typeof left === "number" && typeof right === "number")) {
+          left = str(left) + str(right); // Java: String on either side concatenates
         } else {
-          left = ch === "+" ? ln + rn : ln - rn;
+          left = ch === "+" ? Number(left) + Number(right) : Number(left) - Number(right);
         }
       } else return left;
     }
@@ -221,20 +254,89 @@ class Parser {
       this.i++;
       const v = this.parseExpression();
       this.expect(")");
-      return v;
+      return this.parseMethodChain(v);
     }
-    if (ch === '"' || ch === "'") return this.parseString(ch);
-    if (/[0-9.]/.test(ch)) return this.parseNumber();
-    if (/[A-Za-z_]/.test(ch)) return this.parseIdentifier();
+    if (ch === '"' || ch === "'") return this.parseMethodChain(this.parseString(ch));
+    if (/[0-9.]/.test(ch)) return this.parseMethodChain(this.parseNumber());
+    // Old-style $prop$ refs are legal inside {…} expressions: the Java
+    // BeanShellExpressionValidator binds them as variables, so modules write
+    // e.g. {$Командир$=1 ? "★" : ""}.
+    if (ch === "$") return this.parseMethodChain(this.parseDollarRef());
+    if (/[\p{L}_]/u.test(ch)) return this.parseMethodChain(this.parseIdentifier());
     throw new Error("unexpected char " + ch);
+  }
+
+  /** Read a `$propertyName$` reference and resolve it as a property. */
+  private parseDollarRef(): Value {
+    const end = this.s.indexOf("$", this.i + 1);
+    if (end < 0) throw new Error("unterminated $reference");
+    const name = this.s.slice(this.i + 1, end);
+    this.i = end + 1;
+    return this.boundLookup(name);
+  }
+
+  /** Method calls on values: BasicName.substring(BasicName.length()-1). */
+  private parseMethodChain(v: Value): Value {
+    for (;;) {
+      const m = /^\.([A-Za-z_\p{L}][A-Za-z0-9_\p{L}]*)\s*\(/u.exec(this.s.slice(this.i));
+      if (!m) return v;
+      this.i += m[0].length;
+      const args: Value[] = [];
+      this.skipWs();
+      if (this.s[this.i] !== ")") {
+        for (;;) {
+          args.push(this.parseExpression());
+          this.skipWs();
+          if (this.s[this.i] === ",") {
+            this.i++;
+            continue;
+          }
+          break;
+        }
+      }
+      this.expect(")");
+      v = this.callMethod(v, m[1], args);
+    }
+  }
+
+  private callMethod(v: Value, name: string, args: Value[]): Value {
+    const s = str(v);
+    switch (name) {
+      case "length":
+        return s.length;
+      case "toString":
+        return s;
+      case "substring":
+        return args.length > 1
+          ? s.substring(Number(args[0]), Number(args[1]))
+          : s.substring(Number(args[0]));
+      case "toUpperCase":
+        return s.toUpperCase();
+      case "toLowerCase":
+        return s.toLowerCase();
+      case "trim":
+        return s.trim();
+      case "indexOf":
+        return s.indexOf(str(args[0]));
+      case "charAt":
+        return s.charAt(Number(args[0]));
+      default:
+        throw new Error("unsupported method " + name);
+    }
   }
 
   private parseString(quote: string): string {
     let out = "";
     this.i++;
     while (this.i < this.s.length && this.s[this.i] !== quote) {
-      if (this.s[this.i] === "\\") this.i++;
-      out += this.s[this.i++];
+      if (this.s[this.i] === "\\") {
+        // Java escapes; unknown escapes yield the char itself (e.g. "\/" → "/").
+        this.i++;
+        const c = this.s[this.i++];
+        out += c === "n" ? "\n" : c === "t" ? "\t" : c === "r" ? "\r" : (c ?? "");
+      } else {
+        out += this.s[this.i++];
+      }
     }
     this.expect(quote);
     return out;
@@ -248,7 +350,9 @@ class Parser {
   }
 
   private parseIdentifier(): Value {
-    const m = /^[A-Za-z_][A-Za-z0-9_ ]*/.exec(this.s.slice(this.i));
+    // Java identifiers are Unicode (Character.isJavaIdentifierStart), so
+    // Cyrillic property names like «Командир» are valid bare identifiers.
+    const m = /^[\p{L}_][\p{L}\p{N}_ ]*/u.exec(this.s.slice(this.i));
     if (!m) throw new Error("bad identifier");
     // Property names may contain spaces (e.g. "SL On_Active"); trailing
     // spaces belong to the next operator, not the name.
@@ -278,13 +382,30 @@ class Parser {
       this.expect(")");
       return this.callFunction(name, args);
     }
-    return this.lookup(name);
+    return this.boundLookup(name);
+  }
+
+  /**
+   * Java ExpressionInterpreter variable binding: "true"/"false" → boolean,
+   * numeric strings → numbers, everything else stays a string. A missing
+   * property yields null (our callers treat it as "no value"; Java binds "").
+   */
+  private boundLookup(name: string): Value {
+    const raw = this.lookup(name);
+    if (raw == null) return null;
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    if (raw !== "" && /^[+\-.0123456789]+$/.test(raw)) {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return n;
+    }
+    return raw;
   }
 
   private callFunction(name: string, args: Value[]): Value {
     switch (name) {
       case "GetProperty":
-        return this.lookup(str(args[0]));
+        return this.boundLookup(str(args[0]));
       case "If":
         return truthy(args[0]) ? args[1] : args[2];
       case "Math_min":
